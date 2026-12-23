@@ -25,10 +25,19 @@ const SIGNIFICANT = (l: string) => {
 };
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
-const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json)$/;
+const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?)$/;
 
 function depName(line: string): string | null {
   const t = line.trim();
+  // Maven: the artifactId is the name a dependency is known by in the file.
+  const maven = t.match(/<artifactId>([^<]+)<\/artifactId>/);
+  if (maven) return maven[1].trim();
+  // Gradle map notation: group: 'g', name: 'a' (Groovy) or group = "g", name = "a" (Kotlin).
+  const gradleMap = t.match(/\bgroup\s*[:=]\s*["']([^"']+)["']\s*,\s*name\s*[:=]\s*["']([^"']+)["']/);
+  if (gradleMap) return `${gradleMap[1]}:${gradleMap[2]}`;
+  // Gradle string notation: implementation 'group:artifact:version' (or platform(...) with no version).
+  const gradle = t.match(/^[A-Za-z_][\w.]*\s*\(?\s*(?:(?:platform|enforcedPlatform|testFixtures)\s*\(\s*)?["']([\w.-]+:[\w.-]+)(?::[^"'\s]*)?["']/);
+  if (gradle) return gradle[1];
   return (t.match(/^"(@?[\w./-]+)"\s*:\s*"[~^<>=*\d]/) || t.match(/^([A-Za-z0-9_.-]+)\s*(?:==|>=|~=|<=|>|<|\[)/) || t.match(/^(?:require\s+)?([\w./-]+)\s+v\d/) || t.match(/^([\w-]+)\s*=\s*["{]/) || t.match(/^gem\s+["']([\w-]+)["']/))?.[1] || null;
 }
 

@@ -304,6 +304,42 @@ describe("learning from agent sessions", () => {
     assert.ok(!about["left-pad"] && !about.express, "a version bump and a new dependency are not removals coming back");
   });
 
+  it("notices dependencies taken out of Maven and Gradle files", async () => {
+    const repo = makeRepo();
+    const pom = (deps) => repo.write("pom.xml", [
+      "<project>",
+      "  <dependencies>",
+      ...deps.flatMap(([g, a, v]) => ["    <dependency>", `      <groupId>${g}</groupId>`, `      <artifactId>${a}</artifactId>`, `      <version>${v}</version>`, "    </dependency>"]),
+      "  </dependencies>",
+      "</project>",
+      "",
+    ].join("\n"));
+    const gradle = (deps) => repo.write("app/build.gradle", [
+      "dependencies {",
+      ...deps.map(([g, a, v]) => `    implementation '${g}:${a}:${v}'`),
+      "}",
+      "",
+    ].join("\n"));
+    pom([["org.slf4j", "slf4j-api", "2.0.9"], ["com.google.guava", "guava", "32.1.3-jre"]]);
+    gradle([["com.google.guava", "guava", "32.1.3-jre"], ["org.apache.commons", "commons-lang3", "3.12.0"]]);
+    repo.commit("Add Maven and Gradle builds");
+    pom([["org.slf4j", "slf4j-api", "2.0.9"]]);
+    repo.commit("Drop guava from the API\n\nguava pulled in five transitive jars we never used, so that is one less set of jars to audit.", "Bob");
+    gradle([["com.google.guava", "guava", "32.1.3-jre"]]);
+    repo.commit("Drop commons-lang3 from the web app\n\nIt was only used for string padding, so that is one less jar to audit.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    pom([["org.slf4j", "slf4j-api", "2.0.10"], ["com.google.guava", "guava", "33.0.0-jre"], ["org.junit.jupiter", "junit-jupiter", "5.10.0"]]);
+    gradle([["com.google.guava", "guava", "32.1.3-jre"], ["org.apache.commons", "commons-lang3", "3.14.0"]]);
+    const { findings } = await A.check(mem);
+    const about = Object.fromEntries(findings.map((f) => [f.line, f]));
+    assert.equal(about.guava?.level, "warn");
+    assert.match(about.guava.message, /Adds back guava, which "Drop guava from the API" removed\. Why: "guava pulled in five transitive jars we never used, so that/);
+    assert.equal(about["org.apache.commons:commons-lang3"]?.level, "warn");
+    assert.match(about["org.apache.commons:commons-lang3"].message, /Adds back org\.apache\.commons:commons-lang3, which "Drop commons-lang3 from the web app" removed\. Why: "It was only used for string padding/);
+    assert.ok(!about["slf4j-api"] && !about["junit-jupiter"], "a version bump and a new dependency are not removals coming back");
+  });
+
   it("takes an instruction for later changes, not a description of this one", () => {
     const asks = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x", author: "A", at: "2026-01-01" }]).constraints.map((q) => q.text);
     // From real public repositories: these describe the change or the code.
