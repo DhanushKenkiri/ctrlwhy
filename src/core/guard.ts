@@ -26,14 +26,13 @@ const SIGNIFICANT = (l: string) => {
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
 const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj)$/;
+const MAVEN = /(?:^|\/)pom\.xml$/;
 
 /** The dependency a manifest line names, if it names one. */
 function depName(line: string, file: string): string | null {
   const t = line.trim();
   // NuGet: an Include attribute adds a PackageReference; Update does not.
   if (/\.csproj$/.test(file)) return t.match(/^<PackageReference\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
-  // Maven: the artifactId is the name a dependency is known by in the file.
-  if (/pom\.xml$/.test(file)) return t.match(/<artifactId>\s*([\w.-]+)\s*<\/artifactId>/)?.[1] || null;
   if (/\.gradle(?:\.kts)?$/.test(file)) {
     // implementation 'group:artifact:version', whatever the configuration is called, also inside platform(...).
     const s = t.match(/^[A-Za-z_][\w.]*\s*\(?\s*(?:(?:platform|enforcedPlatform|testFixtures)\s*\(\s*)?["']([\w.-]+:[\w.-]+)(?::[^"'\s]*)?["']/);
@@ -43,6 +42,26 @@ function depName(line: string, file: string): string | null {
     return m ? `${m[1]}:${m[2]}` : null;
   }
   return (t.match(/^"(@?[\w./-]+)"\s*:\s*"[~^<>=*\d]/) || t.match(/^([A-Za-z0-9_.-]+)\s*(?:==|>=|~=|<=|>|<|\[)/) || t.match(/^(?:require\s+)?([\w./-]+)\s+v\d/) || t.match(/^([\w-]+)\s*=\s*["{]/) || t.match(/^gem\s+["']([\w-]+)["']/))?.[1] || null;
+}
+
+interface Dependency { key: string; name: string; lineNo: number }
+
+/** Read complete Maven dependency blocks so group and artifact identify a library together. */
+function mavenDependencies(lines: string[], addedAt?: ReadonlySet<number>): Dependency[] {
+  // Blank comments without changing their offsets or line count.
+  const text = lines.join("\n").replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, " "));
+  const dependencies: Dependency[] = [];
+  for (const block of text.matchAll(/<dependency\s*>([\s\S]*?)<\/dependency\s*>/g)) {
+    const group = block[1].match(/<groupId>\s*([\w.-]+)\s*<\/groupId>/);
+    const artifact = block[1].match(/<artifactId>\s*([\w.-]+)\s*<\/artifactId>/);
+    if (!group || !artifact) continue;
+    const offset = block.index! + block[0].indexOf(">") + 1;
+    const artifactLine = text.slice(0, offset + artifact.index!).split("\n").length;
+    const groupLine = text.slice(0, offset + group.index!).split("\n").length;
+    const lineNo = addedAt?.has(groupLine) && !addedAt.has(artifactLine) ? groupLine : artifactLine;
+    dependencies.push({ key: `${group[1]}:${artifact[1]}`, name: artifact[1], lineNo });
+  }
+  return dependencies;
 }
 
 /** The lines a coding agent's edit would add, from the tool's own input (Edit, MultiEdit, Write, NotebookEdit). */
@@ -64,6 +83,7 @@ export function linesAddedByEdit(tool: string, input: Record<string, unknown>, c
 export async function checkEdit(mem: Memory, rel: string, added: string[]): Promise<Finding | null> {
   const body = added.filter((l) => l.trim());
   if (!body.length) return null;
+  // This synthetic diff has no source positions; Maven can only identify complete declarations in it.
   const diff = [`diff --git a/${rel} b/${rel}`, `--- a/${rel}`, `+++ b/${rel}`, `@@ -1,0 +1,${body.length} @@`, ...body.map((l) => "+" + l)].join("\n");
   const r = await check(mem, { diff });
   return r.findings.find((f) => f.level === "block") || r.findings.find((f) => f.level === "warn") || null;
@@ -76,8 +96,15 @@ function depKey(name: string | null, file: string): string | null {
 
 /** The commit that took a dependency out of a manifest for the last time, if one did. */
 async function removalOf(mem: Memory, ref: string, file: string, name: string): Promise<string | null> {
-  for (const sha of await G.touchedText(mem.root, ref, file, file.endsWith(".json") ? `"${name}"` : name.split(":").pop()!, 5, /\.csproj$/.test(file))) {
-    if ((await G.removedLines(mem.root, sha, file)).some((l) => depKey(depName(l, file), file) === depKey(name, file))) return sha;
+  const maven = MAVEN.test(file);
+  // A different group can keep the artifact count unchanged while replacing a dependency.
+  const needle = maven ? name.replace(/\./g, "\\.").replace(":", "|") : file.endsWith(".json") ? `"${name}"` : name.split(":").pop()!;
+  for (const sha of await G.touchedText(mem.root, ref, file, needle, 5, /\.csproj$/.test(file), maven)) {
+    if (maven) {
+      const before = mavenDependencies(await G.linesAt(mem.root, `${sha}^`, file));
+      const after = mavenDependencies(await G.linesAt(mem.root, sha, file));
+      if (before.some(d => d.key === name) && !after.some(d => d.key === name)) return sha;
+    } else if ((await G.removedLines(mem.root, sha, file)).some((l) => depKey(depName(l, file), file) === depKey(name, file))) return sha;
   }
   return null;
 }
@@ -135,17 +162,33 @@ export async function check(mem: Memory, o: CheckOptions = {}): Promise<CheckRep
     }
     // 3. A dependency that was taken out, added again. Git knows when it left, whatever the commit was called.
     if (MANIFEST.test(f.path)) {
-      const had = new Set((await G.linesAt(mem.root, start, f.path)).map((l) => depKey(depName(l, f.path), f.path)));
-      for (const [i, l] of f.added.entries()) {
-        const name = depName(l, f.path);
-        if (!name || had.has(depKey(name, f.path))) continue; // new to the file, not a version bump or a move within it
-        const sha = await removalOf(mem, start, f.path, name);
+      const before = await G.linesAt(mem.root, start, f.path);
+      let had: Set<string | null>;
+      let candidates: Dependency[];
+      const maven = MAVEN.test(f.path);
+      if (maven) {
+        had = new Set(mavenDependencies(before).map(d => d.key));
+        // Zero-context diffs can separate a coordinate from its unchanged XML tags.
+        const removed = new Set(f.removedAt);
+        const after = before.filter((_, i) => !removed.has(i + 1));
+        for (const [i, line] of f.added.entries()) after.splice(f.addedAt[i] - 1, 0, line);
+        candidates = mavenDependencies(after, new Set(f.addedAt));
+      } else {
+        had = new Set(before.map(l => depKey(depName(l, f.path), f.path)));
+        candidates = f.added.flatMap((line, i) => {
+          const name = depName(line, f.path);
+          return name ? [{ key: depKey(name, f.path)!, name, lineNo: f.addedAt[i] }] : [];
+        });
+      }
+      for (const { key, name, lineNo } of candidates) {
+        if (had.has(key)) continue; // new to the file, not a version bump or a move within it
+        const sha = await removalOf(mem, start, f.path, maven ? key : name);
         if (!sha) continue;
         const d = mem.decisionForSha(sha);
         const c = mem.store.commits()[sha];
         const said = d && (d.why[0] || d.rejected[0] || d.constraints[0]);
         const by = d?.decidedBy.name || c?.author;
-        findings.push({ level: said ? "warn" : "info", file: f.path, line: name, lineNo: f.addedAt[i], decision: d,
+        findings.push({ level: said ? "warn" : "info", file: f.path, line: name, lineNo, decision: d,
           message: `Adds back ${name}, which "${d?.title || c?.subject || sha.slice(0, 7)}" removed${said ? `. Why: "${clip(said.text, 200)}"` : `${by ? ` (${by})` : ""}. No reason was written down`}` });
       }
     }

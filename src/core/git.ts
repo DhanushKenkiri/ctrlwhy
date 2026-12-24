@@ -209,37 +209,38 @@ export async function linesAt(root: string, ref: string, file: string): Promise<
   try { return (await git(["show", `${ref}:${file}`], root)).split(/\r?\n/); } catch { return []; }
 }
 
-/** The last commits before `ref` that changed how often a text occurs in a file, newest first. */
-export async function touchedText(root: string, ref: string, file: string, text: string, max = 5, ignoreCase = false): Promise<string[]> {
-  try { return (await git(["log", `-S${text}`, ...(ignoreCase ? ["--regexp-ignore-case"] : []), "--format=%H", `-n${max}`, ref, "--", file], root)).trim().split("\n").filter(Boolean); } catch { return []; }
+/** The last commits before `ref` that changed a text count or matched a changed-line regex. */
+export async function touchedText(root: string, ref: string, file: string, text: string, max = 5, ignoreCase = false, matchLines = false): Promise<string[]> {
+  try { return (await git(["log", `${matchLines ? "-G" : "-S"}${text}`, ...(ignoreCase ? ["--regexp-ignore-case"] : []), "--format=%H", `-n${max}`, ref, "--", file], root)).trim().split("\n").filter(Boolean); } catch { return []; }
 }
 
 export async function mergeBase(root: string, a: string, b: string): Promise<string | null> {
   try { return (await git(["merge-base", a, b], root)).trim() || null; } catch { return null; }
 }
 
-export interface DiffFile { path: string; added: string[]; addedAt: number[]; removed: string[] }
+export interface DiffFile { path: string; added: string[]; addedAt: number[]; removed: string[]; removedAt: number[] }
 
 export function parseDiff(diff: string): DiffFile[] {
   const files: DiffFile[] = [];
   let cur: DiffFile | null = null;
   let next = 0; // the new file's line number of the next added or context line
+  let prev = 0; // the old file's line number of the next removed or context line
   for (const line of diff.replace(/\r/g, "").split("\n")) {
     if (line.startsWith("diff --git ")) { cur = null; continue; }
     if (line.startsWith("+++ ")) {
       const p = line.slice(4).trim();
       if (p === "/dev/null") { cur = null; continue; }
-      cur = { path: toPosix(p.replace(/^b\//, "")), added: [], addedAt: [], removed: [] };
+      cur = { path: toPosix(p.replace(/^b\//, "")), added: [], addedAt: [], removed: [], removedAt: [] };
       files.push(cur);
       continue;
     }
     if (line.startsWith("--- ")) continue;
     if (!cur) continue;
-    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) { next = Number(hunk[1]); continue; }
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) { prev = Number(hunk[1]); next = Number(hunk[2]); continue; }
     if (line.startsWith("+")) { cur.added.push(line.slice(1)); cur.addedAt.push(next); next++; }
-    else if (line.startsWith("-")) cur.removed.push(line.slice(1));
-    else if (line.startsWith(" ")) next++;
+    else if (line.startsWith("-")) { cur.removed.push(line.slice(1)); cur.removedAt.push(prev); prev++; }
+    else if (line.startsWith(" ")) { next++; prev++; }
   }
   return files;
 }

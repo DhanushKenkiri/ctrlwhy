@@ -352,6 +352,65 @@ describe("learning from agent sessions", () => {
     assert.ok(!about["left-pad"] && !about.express, "a version bump and a new dependency are not removals coming back");
   });
 
+  it("recognises removed dependencies in a Maven pom without treating project metadata as dependencies", async () => {
+    const repo = makeRepo();
+    const dependency = (group, artifact, version) => `    <dependency>\n      <groupId>${group}</groupId>\n      <artifactId>${artifact}</artifactId>\n      <version>${version}</version>\n    </dependency>`;
+    const pom = (deps, module = "demo") => repo.write("pom.xml", `<project>\n  <artifactId>${module}</artifactId>\n  <dependencies>\n${deps.join("\n")}\n  </dependencies>\n</project>\n`);
+    const stable = dependency("org.example", "stable", "1.0");
+    const removed = dependency("org.old", "legacy", "1.0");
+    pom([stable, removed]);
+    repo.commit("Add dependencies");
+    pom([stable]);
+    repo.commit("Remove legacy\n\nWe removed this because the package duplicates functionality already in the JDK.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    const edit = await A.checkEdit(mem, "pom.xml", [removed.trim().replace(/\n\s*/g, "")]);
+    assert.match(edit?.message ?? "", /^Adds back legacy,/);
+    assert.doesNotMatch((await A.checkEdit(mem, "pom.xml", ["<artifactId>legacy</artifactId>"]))?.message ?? "", /^Adds back /);
+    pom([dependency("org.example", "stable", "2.0"), dependency("org.new", "legacy", "1.0"), removed]);
+    const { findings } = await A.check(mem);
+    const dependencies = findings.filter((f) => f.message.startsWith("Adds back "));
+    assert.deepEqual(dependencies.map((f) => f.line), ["legacy"]);
+    assert.equal(dependencies[0].level, "warn");
+    assert.match(dependencies[0].message, /the package duplicates functionality/);
+    const changed = fs.readFileSync(path.join(repo.dir, "pom.xml"), "utf8").split("\n");
+    assert.match(changed[dependencies[0].lineNo - 1], /<artifactId>legacy<\/artifactId>/);
+    assert.match(changed[dependencies[0].lineNo - 2], /<groupId>org.old<\/groupId>/);
+    repo.git(["add", "pom.xml"]);
+    pom([stable], "legacy");
+    assert.equal((await A.check(mem, { staged: true })).findings.filter((f) => f.message.startsWith("Adds back ")).length, 1);
+    assert.ok(!(await A.check(mem)).findings.some((f) => f.message.startsWith("Adds back ")));
+  });
+
+  it("notices a Maven dependency coming back when only its group changes", async () => {
+    const repo = makeRepo();
+    const pom = (group) => repo.write("pom.xml", [
+      "<project>", "  <dependencies>", "    <dependency>",
+      `      <groupId>${group}</groupId>`,
+      ...Array.from({ length: 60 }, () => "      <!-- Dependency documentation. -->"),
+      "      <artifactId>library</artifactId>",
+      "    </dependency>", "  </dependencies>", "</project>", "",
+    ].join("\n"));
+    pom("org.old");
+    repo.commit("Add dependency");
+    pom("org.new");
+    repo.commit("Replace dependency\n\nWe switched groups because the old package was no longer maintained.", "Bob");
+    repo.git(["branch", "replacement"]);
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    pom("org.old");
+    const returned = (report) => report.findings.filter((f) => f.message.startsWith("Adds back "));
+    const findings = returned(await A.check(mem));
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].line, "library");
+    assert.equal(findings[0].lineNo, 4);
+    assert.match(findings[0].message, /Replace dependency/);
+    repo.git(["add", "pom.xml"]);
+    assert.equal(returned(await A.check(mem, { staged: true })).length, 1);
+    repo.commit("Return to old group");
+    assert.equal(returned(await A.check(mem, { base: "replacement" })).length, 1);
+  });
+
   it("notices a removed dependency in Maven and Gradle manifests", async () => {
     const repo = makeRepo();
     const pom = (deps) => repo.write("pom.xml", `<project><dependencies>\n${deps.map(([g, a, v]) => `  <dependency><groupId>${g}</groupId>\n    <artifactId>${a}</artifactId>\n    <version>${v}</version></dependency>`).join("\n")}\n</dependencies></project>\n`);
