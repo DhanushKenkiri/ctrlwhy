@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-25)
 
+- **Packages that came back.** `ctrlwhy packages` lists the npm packages your project removed and later had to put back,
+  with the reason. `check` now warns when you are about to remove one of them again. It comes from
+  [the history of 320 popular JavaScript projects](https://ctrlwhy.web.app/came-back).
 - **[ctrlwhy.web.app/try](https://ctrlwhy.web.app/try)**: paste a link to any line on GitHub and see why it is there, with nothing to install.
 - What the author wrote in the commit now comes before the discussion in the pull request, and a commit title that gives a
   reason counts.
