@@ -493,6 +493,37 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices removed Elixir deps in mix.exs, not project settings or comments", async () => {
+    const repo = makeRepo();
+    const manifest = (deps) => repo.write("mix.exs", `defmodule App.MixProject do\n  use Mix.Project\n\n  def project do\n    [app: :app, version: "0.1.0", elixir: "~> 1.15", deps: deps()]\n  end\n\n  defp deps do\n    [\n${deps.join("\n")}\n    ]\n  end\nend\n`);
+    manifest([
+      '      {:jason, "~> 1.4"},',
+      '      {:phoenix, github: "phoenixframework/phoenix"},',
+      '      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},',
+      '      # {:commented, "~> 1.0"},',
+      '      {:plug, "~> 1.15"}',
+    ]);
+    repo.commit("Add Elixir dependencies");
+    manifest(['      {:plug, "~> 1.15"}']);
+    repo.commit("Drop jason, phoenix and credo\n\nThe project became a plain library, so we no longer need these deps.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    manifest([
+      '      {:jason, "~> 1.5"},',
+      '      {:phoenix, github: "phoenixframework/phoenix", branch: "main"},',
+      '      {:credo, "~> 1.8", only: [:dev, :test], runtime: false},',
+      '      # {:commented, "~> 2.0"},',
+      '      {:plug, "~> 1.15"},',
+      '      {:fresh, "~> 0.1"}',
+    ]);
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map((f) => f.line).sort(), ["credo", "jason", "phoenix"]);
+    for (const f of back) {
+      assert.equal(f.file, "mix.exs");
+      assert.match(f.message, /Why: "The project became a plain library/);
+    }
+  });
+
   it("reads the other ways Gradle names a dependency, and leaves its settings alone", async () => {
     const repo = makeRepo();
     const file = (lines) => repo.write("app/build.gradle.kts", `plugins { java }\n${lines.join("\n")}\n`);
