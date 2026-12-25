@@ -1,6 +1,6 @@
 {
   "name": "ctrlwhy",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Why is this code here? The decision behind any line, in your team's exact words from git history and pull requests. CLI, MCP server and Node API. Local, no API key.",
   "keywords": [
     "git",

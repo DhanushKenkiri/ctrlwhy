@@ -3,6 +3,7 @@
 // Works on the working tree, on staged changes (pre-commit), or on a whole branch against its base (pull requests).
 import * as G from "./git";
 import type { Memory } from "./memory";
+import { explainedComebacks, gone, saidOf } from "./packages";
 import type { Decision, Rule } from "./types";
 import { clip, matchesAny } from "./util";
 
@@ -200,10 +201,27 @@ export async function check(mem: Memory, o: CheckOptions = {}): Promise<CheckRep
           message: `Adds back ${name}, which "${d?.title || c?.subject || sha.slice(0, 7)}" removed${said ? `. Why: "${clip(said.text, 200)}"` : `${by ? ` (${by})` : ""}. No reason was written down`}` });
       }
     }
-    // 4. What earlier decisions asked of changes to this file.
+    // 4. A package taken out that was taken out before and had to come back.
+    if (/(?:^|\/)package\.json$/.test(f.path)) {
+      const names = (lines: string[]) => lines.map((l) => depName(l, f.path)).filter((n): n is string => n !== null);
+      const removed = names(f.removed), stays = new Set(names(f.added));
+      const before = removed.length ? names(await G.linesAt(mem.root, start, f.path)) : [];
+      const count = (list: string[], n: string) => list.filter((x) => x === n).length;
+      const out = [...new Set(removed)].filter((n) => !stays.has(n) && count(before, n) === count(removed, n));
+      const past = out.length ? await explainedComebacks(mem, { ref: start, file: f.path }) : [];
+      for (const name of out) {
+        const steps = past.find((c) => c.name === name)?.steps;
+        const [was, back] = steps?.slice(-2) || [];
+        if (back?.what !== "back" || was?.what !== "removed") continue;
+        const said = saidOf(back);
+        findings.push({ level: "warn", file: f.path, line: name, decision: back.decision,
+          message: `Removes ${name}, which was removed before ("${clip(was.decision?.title || was.subject, 90)}") and put back after ${gone(was.at, back.at)} by "${clip(back.decision?.title || back.subject, 90)}"${said ? `. Why it came back: "${clip(said, 220)}"` : ""}` });
+      }
+    }
+    // 5. What earlier decisions asked of changes to this file.
     const asked = decisions.filter((d) => d.constraints.length && !d.revertedBy).slice(0, 2);
     for (const d of asked) findings.push({ level: "info", file: f.path, lineNo: f.addedAt[0], decision: d, message: `"${d.title}" asks: "${clip(d.constraints[0].text, 220)}"` });
-    // 5. Recently reverted here.
+    // 6. Recently reverted here.
     const reverts = (idx.reverts[f.path] || []).filter((s) => !own.has(s)).map((s) => mem.store.commits()[s]).filter((c) => c && Date.now() - new Date(c.at).getTime() < 120 * 86_400_000);
     if (reverts.length) findings.push({ level: "info", file: f.path, message: `Changes here were reverted recently: "${reverts[0].subject}"` });
   }

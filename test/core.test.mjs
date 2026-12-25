@@ -352,6 +352,76 @@ describe("learning from agent sessions", () => {
     assert.ok(!about["left-pad"] && !about.express, "a version bump and a new dependency are not removals coming back");
   });
 
+  it("remembers a package that was removed once and had to come back", async () => {
+    const repo = makeRepo();
+    const pkg = (dependencies, devDependencies = {}, file = "package.json") => repo.write(file, JSON.stringify({ name: "demo", dependencies, devDependencies }, null, 2) + "\n");
+    pkg({ polyfill: "1.0.0", "left-pad": "1.0.0" }, { "cross-env": "7.0.0", eslint: "9.0.0" });
+    repo.commit("Add dependencies");
+    pkg({ "left-pad": "1.0.0" }, { "cross-env": "7.0.0", eslint: "9.0.0" });
+    repo.commit("remove unused polyfill");
+    pkg({ "left-pad": "1.0.0", eslint: "9.0.0" }, { "cross-env": "7.0.0" });
+    repo.commit("move eslint");
+    pkg({ polyfill: "1.0.0", "left-pad": "1.0.0", eslint: "9.0.0" }, { "cross-env": "7.0.0" });
+    const back = repo.commit("Restore the polyfill\n\nWe need it because Safari 14 has no Array.at and checkout was a blank page there. \u2713", "Bob");
+    repo.write("package.json", "{ broken");
+    repo.commit("oops");
+    pkg({ polyfill: "1.0.0", "left-pad": "1.0.0", eslint: "9.0.0" }, { "cross-env": "7.0.0" });
+    repo.commit("fix package.json");
+    pkg({ x: "1.0.0" }, {}, "packages/a/package.json");
+    repo.commit("a second package");
+    pkg({}, {}, "packages/a/package.json");
+    repo.commit("drop x");
+    pkg({ x: "1.0.0" }, {}, "packages/a/package.json");
+    repo.commit("x again");
+
+    const list = await A.comebacks(repo.dir);
+    assert.deepEqual(list.map((c) => `${c.file} ${c.name}`), ["packages/a/package.json x", "package.json polyfill"], "a moved package and a broken file are not removals");
+    assert.deepEqual(list[1].steps.map((s) => s.what), ["removed", "back"]);
+    assert.equal(list[1].steps[1].sha, back);
+    assert.equal(list[1].here, true);
+
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    const text = A.renderComebacks(await A.explainedComebacks(mem, { file: "package.json" }));
+    assert.match(text, /^## 1 package removed, then put back/);
+    assert.match(text, /put back 2025-\d\d-\d\d after 6 days: "Restore the polyfill"/);
+    assert.match(text, /> "We need it because Safari 14 has no Array\.at/);
+
+    // Taking it out again is worth a warning. Taking out one that never came back is not, nor is a new version.
+    pkg({ polyfill: "2.0.0", eslint: "9.0.0" }, { "cross-env": "7.0.0" });
+    assert.ok(!(await A.check(mem)).findings.some((f) => f.message.startsWith("Removes ")));
+    pkg({ "left-pad": "1.0.0" }, { "cross-env": "7.0.0", eslint: "9.0.0" });
+    const removes = (await A.check(mem)).findings.filter((f) => f.message.startsWith("Removes "));
+    assert.equal(removes.length, 1);
+    assert.equal(removes[0].level, "warn");
+    assert.match(removes[0].message, /^Removes polyfill, which was removed before \("remove unused polyfill"\) and put back after 6 days by "Restore the polyfill"\. Why it came back: "We need it because Safari 14/);
+  });
+
+  it("does not call a bad merge or a big move of packages a comeback", async () => {
+    const repo = makeRepo();
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`dep-${i}`, "1.0.0"]));
+    const pkg = (dependencies) => repo.write("package.json", JSON.stringify({ name: "demo", dependencies }, null, 2) + "\n");
+    pkg({ ...many, react: "19.0.0" });
+    repo.commit("Add dependencies");
+    pkg({ react: "19.0.0" });
+    repo.commit("move packages into the workspace");
+    pkg({ ...many, react: "19.0.0" });
+    repo.commit("move them back");
+    pkg({ ...many });
+    repo.commit("drop react");
+    pkg({ ...many, react: "19.0.0" });
+    repo.commit("react again");
+    repo.write("packages/ui/package.json", JSON.stringify({ name: "ui", dependencies: { react: "19.0.0" } }));
+    pkg({ ...many });
+    repo.commit("react belongs to the ui package");
+    pkg({ ...many, react: "19.0.0" });
+    repo.commit("the docs use react too");
+    const found = await A.comebacks(repo.dir);
+    assert.deepEqual(found.map((c) => `${c.file} ${c.name}`), ["package.json react"]);
+    assert.deepEqual(found[0].steps.map((s) => s.subject), ["drop react", "react again"], "a move to another package.json is not a removal");
+    assert.match(A.renderComebacks([]), /^No package here was removed/);
+  });
+
   it("recognises removed dependencies in a Maven pom without treating project metadata as dependencies", async () => {
     const repo = makeRepo();
     const dependency = (group, artifact, version) => `    <dependency>\n      <groupId>${group}</groupId>\n      <artifactId>${artifact}</artifactId>\n      <version>${version}</version>\n    </dependency>`;

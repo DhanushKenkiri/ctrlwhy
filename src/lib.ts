@@ -23,6 +23,8 @@ export { tools, TOOLS, callTool } from "./core/tools";
 export type { AgentTool, ToolDefinition } from "./core/tools";
 export { check, checkEdit, linesAddedByEdit, renderCheck, renderGitHub } from "./core/guard";
 export type { CheckOptions, CheckReport, Finding } from "./core/guard";
+export { comebacks, explainedComebacks, renderComebacks } from "./core/packages";
+export type { Comeback, PackageStep } from "./core/packages";
 export { reasons, pieces, readCommit, readPullRequest, kindOf, isCarrier, isNoiseCommit } from "./core/reader";
 export { upsertRule, setRule, deleteRule, learnFromSession, record, isCorrection, intentOf, isLookAround, normalizeCommand, hiddenFailure } from "./core/learn";
 export { renderContext, renderDecision, renderWhy, renderSearch, renderHistory, renderRule } from "./core/render";
