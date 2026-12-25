@@ -25,14 +25,15 @@ const SIGNIFICANT = (l: string) => {
 };
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
-const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj)$/;
+const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|Directory\.Packages\.props)$/;
+const NUGET = /(?:\.csproj|(?:^|\/)Directory\.Packages\.props)$/;
 const MAVEN = /(?:^|\/)pom\.xml$/;
 
 /** The dependency a manifest line names, if it names one. */
 function depName(line: string, file: string): string | null {
   const t = line.trim();
-  // NuGet: an Include attribute adds a PackageReference; Update does not.
-  if (/\.csproj$/.test(file)) return t.match(/^<PackageReference\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
+  // NuGet: an Include attribute adds a PackageReference (or a central PackageVersion); Update does not.
+  if (NUGET.test(file)) return t.match(/^<Package(?:Reference|Version)\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
   if (/\.gradle(?:\.kts)?$/.test(file)) {
     // implementation 'group:artifact:version', whatever the configuration is called, also inside platform(...).
     const s = t.match(/^[A-Za-z_][\w.]*\s*\(?\s*(?:(?:platform|enforcedPlatform|testFixtures)\s*\(\s*)?["']([\w.-]+:[\w.-]+)(?::[^"'\s]*)?["']/);
@@ -91,14 +92,14 @@ export async function checkEdit(mem: Memory, rel: string, added: string[]): Prom
 
 // NuGet package IDs are case-insensitive; retain the manifest spelling in the finding.
 function depKey(name: string | null, file: string): string | null {
-  return name && /\.csproj$/.test(file) ? name.toLowerCase() : name;
+  return name && NUGET.test(file) ? name.toLowerCase() : name;
 }
 
 /** The commit that took a dependency out of a manifest for the last time, if one did. */
 async function removalOf(mem: Memory, ref: string, file: string, name: string): Promise<string | null> {
   const maven = MAVEN.test(file);
   const text = file.endsWith(".json") ? `"${name}"` : name.split(":").pop()!;
-  const shas = await G.touchedText(mem.root, ref, file, text, 5, /\.csproj$/.test(file));
+  const shas = await G.touchedText(mem.root, ref, file, text, 5, NUGET.test(file));
   // A new group on the same artifact leaves its name in place, so look at the lines too. This comes second: a group is
   // often shared by many packages, and their changes would hide the one that matters.
   if (maven) shas.push(...await G.touchedText(mem.root, ref, file, name.replace(/\./g, "\\.").replace(":", "|"), 5, false, true));

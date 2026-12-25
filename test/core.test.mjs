@@ -493,6 +493,36 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices removed central NuGet PackageVersions in Directory.Packages.props", async () => {
+    const repo = makeRepo();
+    const manifest = (lines) => repo.write("Directory.Packages.props", `<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  <ItemGroup>\n${lines.join("\n")}\n  </ItemGroup>\n</Project>\n`);
+    manifest([
+      '    <PackageVersion Include="Serilog" Version="3.1.0" />',
+      "    <PackageVersion Version='2.1.0' Include='NLog' />",
+      '    <PackageVersion Include="Polly" Version="8.0.0" />',
+      '    <GlobalPackageReference Include="Analyzer" Version="1.0.0" />',
+      '    <!-- <PackageVersion Include="Commented" Version="1.0.0" /> -->',
+    ]);
+    repo.commit("Add central package versions");
+    manifest(['    <PackageVersion Include="Polly" Version="8.0.0" />']);
+    repo.commit("Drop Serilog and NLog\n\nStructured logging comes from the platform now, so we no longer need these packages.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    manifest([
+      '    <PackageVersion Include="serilog" Version="4.0.0" />',
+      "    <PackageVersion Version='2.2.0' Include='NLog' />",
+      '    <PackageVersion Include="Polly" Version="8.1.0" />',
+      '    <PackageVersion Include="NewPackage" Version="1.0.0" />',
+      '    <GlobalPackageReference Include="Analyzer" Version="2.0.0" />',
+    ]);
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map((f) => f.line).sort(), ["NLog", "serilog"]);
+    for (const f of back) {
+      assert.equal(f.file, "Directory.Packages.props");
+      assert.match(f.message, /Why: "Structured logging comes from the platform/);
+    }
+  });
+
   it("reads the other ways Gradle names a dependency, and leaves its settings alone", async () => {
     const repo = makeRepo();
     const file = (lines) => repo.write("app/build.gradle.kts", `plugins { java }\n${lines.join("\n")}\n`);
