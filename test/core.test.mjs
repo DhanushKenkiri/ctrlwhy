@@ -493,6 +493,36 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices removed Swift packages, not local paths, targets or comments", async () => {
+    const repo = makeRepo();
+    const manifest = (deps) => repo.write("Package.swift", `// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n  name: "App",\n  dependencies: [\n${deps.join("\n")}\n  ],\n  targets: [.target(name: "App", dependencies: [.product(name: "NIO", package: "swift-nio")])]\n)\n`);
+    manifest([
+      '    .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),',
+      '    .package(name: "Vapor", url: "https://github.com/vapor/vapor", .upToNextMajor(from: "4.0.0")),',
+      '    .package(url: "https://github.com/apple/swift-log/", exact: "1.5.0"),',
+      '    .package(path: "../LocalKit"),',
+      '    .package(url: "https://github.com/pointfreeco/swift-composable-architecture", from: "1.0.0"),',
+    ]);
+    repo.commit("Add Swift dependencies");
+    manifest(['    .package(url: "https://github.com/pointfreeco/swift-composable-architecture", from: "1.0.0"),']);
+    repo.commit("Drop swift-nio, vapor and swift-log\n\nThe server moved to another repository, so we no longer need these packages.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    manifest([
+      '    .package(url: "https://github.com/apple/swift-nio.git", from: "2.1.0"),',
+      '    .package(name: "Vapor", url: "https://github.com/vapor/vapor", .upToNextMajor(from: "4.1.0")),',
+      '    .package(url: "https://github.com/apple/swift-log/", exact: "1.6.0"),',
+      '    .package(path: "../LocalKit"),',
+      '    .package(url: "https://github.com/apple/swift-collections.git", from: "1.0.0"),',
+    ]);
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map((f) => f.line).sort(), ["swift-log", "swift-nio", "vapor"]);
+    for (const f of back) {
+      assert.equal(f.file, "Package.swift");
+      assert.match(f.message, /Why: "The server moved to another repository/);
+    }
+  });
+
   it("reads the other ways Gradle names a dependency, and leaves its settings alone", async () => {
     const repo = makeRepo();
     const file = (lines) => repo.write("app/build.gradle.kts", `plugins { java }\n${lines.join("\n")}\n`);
