@@ -25,12 +25,22 @@ const SIGNIFICANT = (l: string) => {
 };
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
-const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj)$/;
+const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|[^/]+\.versions\.toml)$/;
 const MAVEN = /(?:^|\/)pom\.xml$/;
 
 /** The dependency a manifest line names, if it names one. */
 function depName(line: string, file: string): string | null {
   const t = line.trim();
+  // Gradle version catalog: `alias = { module = "g:a", ... }`, `{ group = "g", name = "a", ... }` or `alias = "g:a:v"`.
+  if (/\.versions\.toml$/.test(file)) {
+    const alias = String.raw`^[A-Za-z][\w.-]*\s*=\s*`;
+    const short = t.match(new RegExp(alias + String.raw`["']([\w.-]+:[\w.-]+):[^"'\s]+["']`));
+    if (short) return short[1];
+    const mod = t.match(new RegExp(alias + String.raw`\{[^}]*\bmodule\s*=\s*["']([\w.-]+:[\w.-]+)["']`));
+    if (mod) return mod[1];
+    const gn = t.match(new RegExp(alias + String.raw`\{[^}]*\bgroup\s*=\s*["']([\w.-]+)["']\s*,\s*name\s*=\s*["']([\w.-]+)["']`));
+    return gn ? `${gn[1]}:${gn[2]}` : null;
+  }
   // NuGet: an Include attribute adds a PackageReference; Update does not.
   if (/\.csproj$/.test(file)) return t.match(/^<PackageReference\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
   if (/\.gradle(?:\.kts)?$/.test(file)) {

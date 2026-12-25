@@ -493,6 +493,35 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices removed Gradle version catalog libraries, not versions, plugins or bundles", async () => {
+    const repo = makeRepo();
+    const catalog = (libs) => repo.write("gradle/libs.versions.toml", `[versions]\nretrofit = "2.9.0"\n\n[libraries]\n${libs.join("\n")}\n\n[plugins]\nkotlin = { id = "org.jetbrains.kotlin.jvm", version = "1.9.0" }\n\n[bundles]\nnetwork = ["retrofit"]\n`);
+    catalog([
+      'retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }',
+      'okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.0" }',
+      'junit = "junit:junit:4.13.2"',
+      'moshi = { module = "com.squareup.moshi:moshi", version = "1.15.0" }',
+    ]);
+    repo.commit("Add version catalog");
+    catalog(['moshi = { module = "com.squareup.moshi:moshi", version = "1.15.0" }']);
+    repo.commit("Drop retrofit, okhttp and junit\n\nKtor covers the networking layer, so we no longer need these libraries.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    catalog([
+      'retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }',
+      'okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.13.0" }',
+      'junit = "junit:junit:4.13.3"',
+      'moshi = { module = "com.squareup.moshi:moshi", version = "1.15.0" }',
+      'fresh = { module = "org.example:fresh", version = "1.0.0" }',
+    ]);
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map((f) => f.line).sort(), ["com.squareup.okhttp3:okhttp", "com.squareup.retrofit2:retrofit", "junit:junit"]);
+    for (const f of back) {
+      assert.equal(f.file, "gradle/libs.versions.toml");
+      assert.match(f.message, /Why: "Ktor covers the networking layer/);
+    }
+  });
+
   it("reads the other ways Gradle names a dependency, and leaves its settings alone", async () => {
     const repo = makeRepo();
     const file = (lines) => repo.write("app/build.gradle.kts", `plugins { java }\n${lines.join("\n")}\n`);
