@@ -27,12 +27,12 @@ export class GitError extends Error {
   constructor(message: string, public readonly code?: number | string) { super(message); }
 }
 
-export function git(args: string[], cwd: string, input?: string, maxBuffer = 512 * 1024 * 1024): Promise<string> {
+export function git(args: string[], cwd: string, input?: string, maxBuffer = 512 * 1024 * 1024, encoding: BufferEncoding = "utf8"): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
       ["-c", "core.quotepath=off", "-c", "i18n.logOutputEncoding=utf-8", "-c", "color.ui=never", ...args],
-      { cwd, maxBuffer, windowsHide: true, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C.UTF-8" } },
+      { cwd, maxBuffer, windowsHide: true, encoding, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C.UTF-8" } },
       (err, stdout, stderr) => {
         if (err) {
           const code = (err as NodeJS.ErrnoException).code;
@@ -207,6 +207,21 @@ export async function removedLines(root: string, sha: string, file: string): Pro
 /** A file's lines at a commit; empty when it is not there. */
 export async function linesAt(root: string, ref: string, file: string): Promise<string[]> {
   try { return (await git(["show", `${ref}:${file}`], root)).split(/\r?\n/); } catch { return []; }
+}
+
+/** The text of many blobs with one git process. */
+export async function readBlobs(root: string, shas: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!shas.length) return out;
+  const raw = Buffer.from(await git(["cat-file", "--batch"], root, shas.join("\n") + "\n", undefined, "latin1"), "latin1");
+  for (let p = 0; p < raw.length;) {
+    const end = raw.indexOf(10, p);
+    const [sha, type, size] = raw.toString("latin1", p, end).split(" ");
+    if (type !== "blob") { p = end + 1; continue; } // "<sha> missing"
+    out.set(sha, raw.toString("utf8", end + 1, end + 1 + Number(size)));
+    p = end + 2 + Number(size);
+  }
+  return out;
 }
 
 /** The last commits before `ref` that changed a text count or matched a changed-line regex. */

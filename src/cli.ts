@@ -7,6 +7,7 @@ import { check, renderCheck, renderGitHub } from "./core/guard";
 import { deleteRule, learnFromSession, setRule, upsertRule } from "./core/learn";
 import { isGitLabHost } from "./core/gitlab";
 import { Memory } from "./core/memory";
+import { explainedComebacks, renderComebacks } from "./core/packages";
 import { renderContext, renderDecision, renderHistory, renderRule, renderSearch, renderSessions, renderWhy } from "./core/render";
 import { listStores } from "./core/store";
 import { VERSION, ago, ctrlwhyHome, day, envVar } from "./core/util";
@@ -71,6 +72,7 @@ Reading the memory
   search <query>                        Search decisions, rules and history.
   history <path>                        Decisions that touched a file or folder.
   recent                                The latest decisions with reasons.
+  packages [package.json]               npm packages that were removed here and later put back, and why.
   check [--staged] [--strict]           Check your changes against decisions and rules.
   check --base origin/main              Check a whole branch (a pull request) against its base.
         [--format github]               ...as GitHub annotations on the changed lines.
@@ -222,6 +224,13 @@ async function main(argv: string[]): Promise<number> {
       await ensureSynced(m, flags);
       const ds = m.recent(Number(flags.limit) || 10);
       if (flags.json) json(ds); else print(["## Recent decisions", ...ds.map((d) => "\n" + renderDecision(d, { compact: true }))].join("\n"));
+      return 0;
+    }
+    case "packages": {
+      const m = await open(flags);
+      await ensureSynced(m, flags);
+      const list = await explainedComebacks(m, { file: args[0] ? m.rel(args[0]) : undefined });
+      if (flags.json) json(list); else print(renderComebacks(list, Number(flags.limit) || 20));
       return 0;
     }
     case "show": {
