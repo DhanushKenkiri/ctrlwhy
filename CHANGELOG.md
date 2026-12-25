@@ -7,6 +7,9 @@
   Thanks to [@rajumuke-dev](https://github.com/rajumuke-dev) (#24, #25, #26, #27, #28).
 - **Conda.** The same for `environment.yml`: channels, pip options and local folders are left out.
   Thanks to [@2300031984](https://github.com/2300031984) (#35).
+- **Fewer false warnings.** GitHub lists the titles of the commits it squashed in the message of a merged pull request.
+  "Don't load default CAs yet" was shown as something later changes must respect. In 18 popular projects, 96 of 307 such
+  instructions were wrong; they are gone. Words that a sentence only quotes, like the name of a test, no longer count either.
 - When you run Ctrl+Why from a clone in a folder of another name, connecting Claude Code twice no longer adds its hooks
   twice, and `disconnect` removes them.
 

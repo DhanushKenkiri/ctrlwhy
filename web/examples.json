@@ -270,14 +270,6 @@
    ],
    "constraints": [
     {
-     "text": "rework impl and tests to ignore maxAge, do not set it",
-     "source": "commit",
-     "ref": "82fc12a40b3e6694e9a2c9b1376e7548d95779f6",
-     "author": "Jon Church",
-     "at": "2024-08-02T20:26:45Z",
-     "url": "https://github.com/expressjs/express/commit/82fc12a40b3e6694e9a2c9b1376e7548d95779f6"
-    },
-    {
      "text": "the question about whether and what linter and rules to use is a different matter than language support, and we should not arbitrarily subject our selves to a syntactical penitentiary.  we are going to run into this all the time.  and here, it's in a critical path and where we take a perf hit by using object assign",
      "source": "comment",
      "ref": "pr#5792",
@@ -363,14 +355,6 @@
    ],
    "rejected": [],
    "constraints": [
-    {
-     "text": "don't bother with case-insensitive normalization in compat",
-     "source": "commit",
-     "ref": "70bc35a36b78ef382afaa17b41c115f851a8d37e",
-     "author": "Jason Miller",
-     "at": "2021-12-07T20:21:09Z",
-     "url": "https://github.com/preactjs/preact/commit/70bc35a36b78ef382afaa17b41c115f851a8d37e"
-    },
     {
      "text": "... or even receive its own page about events and how `onChange` is different and how only some DOM event prop names may be camelCased (`onClick`), while others must be lowercased (like: `onfocusin`)",
      "source": "issue",

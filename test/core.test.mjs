@@ -775,6 +775,36 @@ describe("learning from agent sessions", () => {
     ]) assert.equal(asks(s).length, 1, s);
   });
 
+  it("does not take the titles of squashed commits for instructions", () => {
+    const read = (text) => A.reasons([{ text, source: "commit", ref: "x", author: "A", at: "2026-01-01" }]);
+    const texts = (list) => list.map((q) => q.text);
+    // The message GitHub writes when it squashes a pull request (encode/httpx#118 and #1436, shortened).
+    const squash = [
+      "Support client cert passwords", "", "* Don't load default CAs yet", "",
+      "Do not share one SSL context between clients with different certs.", "",
+      "* Always raise ValueError for simplicity", "", "More context:", "https://example.com/1343", "",
+      "* Apply suggestions from code review", "", "Co-authored-by: B <b@example.com>",
+    ].join("\n");
+    const r = read(squash);
+    assert.deepEqual(texts(r.constraints), ["Do not share one SSL context between clients with different certs."]);
+    assert.deepEqual(texts(r.why), ["Always raise ValueError for simplicity"]);
+    // A list that someone typed still asks, also in a pull request that starts with it.
+    assert.equal(read("Pool the connections\n\n* Do not raise the limit above 20.\n* Always close the cursor first.").constraints.length, 2);
+    assert.equal(read("Pool the connections\n\nTwo things to know.\n\n* Do not raise the limit above 20.\n").constraints.length, 1);
+    assert.equal(A.reasons([{ text: "Pool the connections\n\n* Do not raise the limit above 20.\n", source: "pr", ref: "pr#1" }]).constraints.length, 1);
+  });
+
+  it("does not take words that a sentence only quotes for an instruction", () => {
+    const asks = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]).constraints.length;
+    for (const s of [
+      'Renaming to "should not apply produce when updater is not a function" after the review.', "`useCounterStore must be use` => `useCounterStore must be used`",
+      'The message now states the range: "must be an integer between 1 and 2147483647".', "Fixes #1033 - text that spans three reads is kept - don't clobber the buffer between them.",
+    ]) assert.equal(asks(s), 0, s);
+    for (const s of [
+      'Per RFC 2616, "The 304 response MUST NOT contain a message-body".', "With `Session.send()` the proxies must be given with the `proxies` argument.",
+    ]) assert.equal(asks(s), 1, s);
+  });
+
   it("stays off the network when CTRLWHY_GITHUB is off, whatever the caller asks", async () => {
     const before = process.env.CTRLWHY_GITHUB;
     process.env.CTRLWHY_GITHUB = "off";

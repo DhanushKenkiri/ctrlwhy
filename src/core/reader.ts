@@ -114,12 +114,22 @@ function cleanLines(text: string): string[] {
   return out;
 }
 
-interface Piece { text: string; heading: string }
+interface Piece { text: string; heading: string; squashed?: boolean }
+
+/** The lines of a squash merge that are titles of the commits it squashed. GitHub writes each one as "* title" on a line
+ *  of its own, starting right under the subject. A list someone typed has its items on lines that follow each other. */
+function squashedTitles(lines: string[]): Set<number> {
+  const blank = (i: number) => !(lines[i] || "").trim();
+  const at = lines.flatMap((l, i) => (/^\* \S/.test(l) && blank(i - 1) && blank(i + 1) ? [i] : []));
+  return new Set(lines.slice(0, at[0]).filter((l) => l.trim()).length <= 1 ? at : []);
+}
 
 /** Sentences with the heading they sit under. Bullets and line breaks end a sentence too. */
 export function pieces(text: string): Piece[] {
   const out: Piece[] = [];
+  const titles = squashedTitles(String(text || "").replace(/\r/g, "").split("\n"));
   let heading = "";
+  let squashed = false;
   let para: string[] = [];
   const flush = () => {
     const joined = para.join(" ").trim();
@@ -127,20 +137,28 @@ export function pieces(text: string): Piece[] {
     if (!joined) return;
     for (const s of joined.split(/(?<=[.!?])\s+(?=["'(\[]?[A-Z0-9`])/)) {
       const t = s.trim();
-      if (t) out.push({ text: t, heading });
+      if (t) out.push(squashed ? { text: t, heading, squashed } : { text: t, heading });
     }
   };
-  for (const line of cleanLines(text)) {
+  for (const [i, line] of cleanLines(text).entries()) {
     const t = line.trim();
+    if (titles.has(i)) { flush(); heading = ""; }   // a heading in one squashed commit says nothing about the next
     const h = t.match(/^#{1,6}\s+(.*)$/) || t.match(/^\*\*([^*]{2,60})\*\*:?\s*$/) || t.match(/^([A-Z][A-Za-z /]{2,40}):\s*$/);
     if (h) { flush(); heading = h[1].replace(/[#*:]/g, "").trim(); continue; }
     if (!t) { flush(); continue; }
     const bullet = t.match(/^(?:[-*+]|\d+[.)])\s+(.*)$/);
-    if (bullet) { flush(); para.push(bullet[1]); continue; }
+    if (bullet) { flush(); para.push(bullet[1]); squashed = titles.has(i); continue; }
+    if (!para.length) squashed = false;
     para.push(t);
   }
   flush();
   return out;
+}
+
+/** The sentence without the phrases it quotes: in "renamed the test to `should not apply`" nobody asks for anything.
+ *  A quoted standard still does: "The response MUST NOT contain a message-body". */
+function unquoted(s: string): string {
+  return s.replace(/`[^`]*`|"[^"]*"|\u201c[^\u201d]*\u201d/g, (m) => (/\s/.test(m) && !/\b(?:MUST|SHOULD|SHALL)\b/.test(m) ? "x".repeat(m.length) : m));
 }
 
 function usable(s: string): boolean {
@@ -190,15 +208,18 @@ export function reasons(texts: Text[]): Reasons {
         if (WHY.test(s) && !REJECTED.test(s)) { seen.add(s.toLowerCase()); r.why.push(quote(t, around(s, WHY))); }
         continue;
       }
+      // The titles of squashed commits say what was done ("Don't load default CAs yet"), not what later changes must do.
+      const own = unquoted(s);
+      const asks = !(p.squashed && t.source === "commit");
       let kind: "why" | "rejected" | "constraints" | null = null;
       let cue: RegExp = WHY;
       if (p.heading && SECTION_REJECTED.test(p.heading)) { kind = "rejected"; cue = REJECTED; }
       else if (p.heading && SECTION_WHY.test(p.heading)) { kind = "why"; r.sectioned = true; }
-      else if (p.heading && SECTION_CONSTRAINT.test(p.heading) && CONSTRAINT.test(s)) { kind = "constraints"; cue = CONSTRAINT; }
-      else if (ASKS_AT_START.test(s)) { kind = "constraints"; cue = CONSTRAINT; }
+      else if (p.heading && SECTION_CONSTRAINT.test(p.heading) && asks && CONSTRAINT.test(s)) { kind = "constraints"; cue = CONSTRAINT; }
+      else if (asks && ASKS_AT_START.test(own)) { kind = "constraints"; cue = CONSTRAINT; }
       else if (REJECTED.test(s)) { kind = "rejected"; cue = REJECTED; }
       else if (WHY.test(s)) kind = "why";
-      else if (ASKS.test(s) && !/^(?:make|add|update|use|fix|remove)[sd]?\b/i.test(s)) { kind = "constraints"; cue = ASKS; }
+      else if (asks && ASKS.test(own) && !/^(?:make|add|update|use|fix|remove)(?:e?[sd])?\b/i.test(s)) { kind = "constraints"; cue = ASKS; }
       if (!r.stance) {
         for (const [stance, re] of STANCE) if (re.test(s)) { r.stance = stance; r.stanceQuote = quote(t, around(s, re)); break; }
       }
