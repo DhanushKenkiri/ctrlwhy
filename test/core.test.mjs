@@ -493,6 +493,25 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices removed pubspec.yaml packages, not the SDK, version or other keys", async () => {
+    const repo = makeRepo();
+    const manifest = (deps) => repo.write("app/pubspec.yaml", `name: demo\nversion: 1.0.0\nenvironment:\n  sdk: ^3.3.0\n  flutter: ">=3.19.0"\ndependencies:\n  flutter:\n    sdk: flutter\n${deps.join("\n")}\nflutter:\n  uses-material-design: true\n`);
+    manifest(["  http: ^1.2.0", "  provider: 6.1.2", "  logger: any", "  cupertino_icons: ^1.0.6"]);
+    repo.commit("Add Dart dependencies");
+    manifest(["  cupertino_icons: ^1.0.6"]);
+    repo.commit("Drop http, provider and logger\n\nThe app no longer talks to the network, so the packages are dead weight.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    manifest(["  http: ^1.3.0", "  provider: 6.2.0", "  logger: any", "  cupertino_icons: ^1.0.6", "  brand_new: ^0.1.0"]);
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map((f) => f.line).sort(), ["http", "logger", "provider"]);
+    for (const f of back) {
+      assert.equal(f.file, "app/pubspec.yaml");
+      assert.equal(f.level, "warn");
+      assert.match(f.message, /Why: "The app no longer talks/);
+    }
+  });
+
   it("reads the other ways Gradle names a dependency, and leaves its settings alone", async () => {
     const repo = makeRepo();
     const file = (lines) => repo.write("app/build.gradle.kts", `plugins { java }\n${lines.join("\n")}\n`);

@@ -25,12 +25,17 @@ const SIGNIFICANT = (l: string) => {
 };
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
-const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj)$/;
+const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|pubspec\.yaml)$/;
 const MAVEN = /(?:^|\/)pom\.xml$/;
 
 /** The dependency a manifest line names, if it names one. */
 function depName(line: string, file: string): string | null {
   const t = line.trim();
+  // Dart and Flutter: an indented `name: ^1.2.0` under dependencies; `sdk` and `flutter` are constraints, not packages.
+  if (/(?:^|\/)pubspec\.yaml$/.test(file)) {
+    const m = line.match(/^[ \t]+([a-z_][a-z0-9_]*)\s*:\s*(?:[\^~<>=]*\d|any\b)/);
+    return m && m[1] !== "sdk" && m[1] !== "flutter" ? m[1] : null;
+  }
   // NuGet: an Include attribute adds a PackageReference; Update does not.
   if (/\.csproj$/.test(file)) return t.match(/^<PackageReference\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
   if (/\.gradle(?:\.kts)?$/.test(file)) {
