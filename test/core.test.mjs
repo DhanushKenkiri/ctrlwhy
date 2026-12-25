@@ -702,6 +702,26 @@ describe("learning from agent sessions", () => {
     }
   });
 
+  it("notices packages restored to a Pipfile, ignoring sources, scripts and Python settings", async () => {
+    const repo = makeRepo();
+    const manifest = (deps, dev, version) => repo.write("Pipfile", [
+      "[[source]]", 'url = "https://pypi.org/simple"', 'name = "pypi"', "verify_ssl = true",
+      "[packages]", ...deps, 'click = "' + version + '"',
+      "[dev-packages]  # test tools", ...dev,
+      "[requires]", 'python_version = "3.12"', "[scripts]", 'lint = "ruff check"', "",
+    ].join("\n"));
+    manifest(['requests = "*"', 'flask = {version = "~=3.0", extras = ["async"]}'], ['"pytest-cov" = "*"'], "==8.0");
+    repo.commit("Add Python dependencies");
+    repo.write("Pipfile", '[packages]\nclick = "==8.0"\n');
+    repo.commit("Drop the web dependencies\n\nWe removed these because the app now runs as a standalone CLI.", "Bob");
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    manifest(['requests = ">=2"', 'flask = "*"'], ['pytest-cov = "*"', 'ruff = "*"'], "==8.1");
+    const back = (await A.check(mem)).findings.filter((f) => /^Adds back/.test(f.message));
+    assert.deepEqual(back.map(f => [f.line, f.lineNo]), [["requests", 6], ["flask", 7], ["pytest-cov", 10]]);
+    for (const f of back) assert.match(f.message, /Drop the web dependencies/);
+  });
+
   it("notices removed Conda packages in environment.yml, not channels", async () => {
     const repo = makeRepo();
     const manifest = (channels, deps, pip) => repo.write("environment.yml", ["name: demo", "channels:", ...channels.map((c) => `  - ${c}`), "dependencies:", ...["python=3.11", ...deps, "pip:"].map((d) => `  - ${d}`), ...["wheel", ...pip].map((d) => `    - ${d}`), ""].join("\n"));
