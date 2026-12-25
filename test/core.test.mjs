@@ -64,6 +64,35 @@ describe("reading reasons from text", () => {
     for (const q of [...r.why, ...r.rejected, ...r.constraints]) assert.ok(text.includes(q.text), `not exact: ${q.text}`);
   });
 
+  it("quotes French reasons, rejected choices and instructions exactly", () => {
+    const why = [
+      "Nous gardons la file en mémoire parce que le disque est lent.",
+      "Le cache est partagé pour éviter de répéter la requête.",
+      "Nous attendons le signal parce qu’il arrive après la réponse.",
+    ];
+    const rejected = ["Nous utilisons SQLite au lieu de Redis pour le stockage local."];
+    const constraints = ["Ne pas modifier cette clé sans migrer les anciennes données.",
+      "Le client réessaie déjà, ne pas ajouter de boucle ici."];
+    const text = ["Adapter le cache", "", ...why, ...rejected, ...constraints].join("\n");
+    const result = A.reasons([{ source: "commit", ref: "abc", text }]);
+    for (const [kind, expected] of Object.entries({ why, rejected, constraints })) {
+      assert.deepEqual(result[kind].map(q => q.text), expected);
+    }
+  });
+
+  it("leaves French descriptions and shared English words unclassified", () => {
+    const text = [
+      "Document the cache",
+      "",
+      "The client records the cause and the reason code for each event.",
+      "The cache stores a route for each client.",
+      "Le client ne passe plus par le serveur local.",
+      "La page affiche les données en temps réel.",
+    ].join("\n");
+    const result = A.reasons([{ source: "commit", ref: "abc", text }]);
+    assert.deepEqual([...result.why, ...result.rejected, ...result.constraints], []);
+  });
+
   it("does not mistake English for Spanish", () => {
     const asks = (text) => A.reasons([{ source: "commit", ref: "x", text: `Title of the change\n\n${text}` }]).constraints.length;
     assert.equal(asks("No use of the old parser is left in the tree."), 0);
