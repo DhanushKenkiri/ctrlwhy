@@ -86,8 +86,19 @@ const { findings } = await check(repo, { base: "origin/main" });
 | `{ diff }` | a unified diff you pass in |
 
 Each finding has `level`, `file`, `lineNo`, `line`, `message`, and the `decision` or `rule` behind it. The level is
-`"block"` for a broken team rule, `"warn"` when removed code or a removed dependency comes back, and `"info"` for
+`"block"` for a broken team rule, `"warn"` when removed code or a removed dependency comes back or a package is removed that had to come back before, and `"info"` for
 a note: something an earlier decision asked of changes to this file, or a dependency that was removed without a reason.
+
+## `explainedComebacks(repo, { file? })`
+
+The npm packages that were removed from a package.json and later put back, newest first. Each has `file`, `name`, `here`
+(is it there now) and `steps`: `what` (`"removed"` or `"back"`), `sha`, `at`, `author`, `subject` and the `decision`
+behind it, if one was found.
+
+```js
+import { explainedComebacks } from "ctrlwhy";
+for (const c of await explainedComebacks(repo)) console.log(c.name, c.steps.map((s) => s.what + " " + s.at));
+```
 
 ## `tools(repo, { write? })`
 

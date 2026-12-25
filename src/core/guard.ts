@@ -3,6 +3,7 @@
 // Works on the working tree, on staged changes (pre-commit), or on a whole branch against its base (pull requests).
 import * as G from "./git";
 import type { Memory } from "./memory";
+import { explainedComebacks, gone, saidOf } from "./packages";
 import type { Decision, Rule } from "./types";
 import { clip, matchesAny } from "./util";
 
@@ -25,16 +26,32 @@ const SIGNIFICANT = (l: string) => {
 };
 // Compare code the way a formatter would leave it: spacing, quote style and trailing ; or , do not matter.
 const norm = (l: string) => l.trim().replace(/\s+/g, " ").replace(/[;,]+$/, "").replace(/'/g, '"').replace(/\s*([(){}[\],:])\s*/g, "$1");
-const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|Package\.swift)$/;
+const MANIFEST = /(?:^|\/)(?:package\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|[^/]+\.csproj|pubspec\.yaml|[^/]+\.versions\.toml|Directory\.Packages\.props|Package\.swift)$/;
+const NUGET = /(?:\.csproj|(?:^|\/)Directory\.Packages\.props)$/;
 const MAVEN = /(?:^|\/)pom\.xml$/;
 
 /** The dependency a manifest line names, if it names one. */
 function depName(line: string, file: string): string | null {
   const t = line.trim();
+  // Dart and Flutter: an indented `name: ^1.2.0` under dependencies; `sdk` and `flutter` are constraints, not packages.
+  if (/(?:^|\/)pubspec\.yaml$/.test(file)) {
+    const m = line.match(/^[ \t]+([a-z_][a-z0-9_]*)\s*:\s*(?:[\^~<>=]*\d|any\b)/);
+    return m && m[1] !== "sdk" && m[1] !== "flutter" ? m[1] : null;
+  }
+  // Gradle version catalog: `alias = { module = "g:a", ... }`, `{ group = "g", name = "a", ... }` or `alias = "g:a:v"`.
+  if (/\.versions\.toml$/.test(file)) {
+    const alias = String.raw`^[A-Za-z][\w.-]*\s*=\s*`;
+    const short = t.match(new RegExp(alias + String.raw`["']([\w.-]+:[\w.-]+):[^"'\s]+["']`));
+    if (short) return short[1];
+    const mod = t.match(new RegExp(alias + String.raw`\{[^}]*\bmodule\s*=\s*["']([\w.-]+:[\w.-]+)["']`));
+    if (mod) return mod[1];
+    const gn = t.match(new RegExp(alias + String.raw`\{[^}]*\bgroup\s*=\s*["']([\w.-]+)["']\s*,\s*name\s*=\s*["']([\w.-]+)["']`));
+    return gn ? `${gn[1]}:${gn[2]}` : null;
+  }
   // Swift: `.package(url: ".../swift-nio.git", from: "2.0.0")` names the package after the last URL segment.
   if (/(?:^|\/)Package\.swift$/.test(file)) return t.match(/^\.package\(\s*(?:name\s*:\s*"[^"]*"\s*,\s*)?url\s*:\s*"[^"]*?\/([\w.-]+?)(?:\.git)?\/?"/)?.[1] || null;
-  // NuGet: an Include attribute adds a PackageReference; Update does not.
-  if (/\.csproj$/.test(file)) return t.match(/^<PackageReference\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
+  // NuGet: an Include attribute adds a PackageReference (or a central PackageVersion); Update does not.
+  if (NUGET.test(file)) return t.match(/^<Package(?:Reference|Version)\s+(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*Include\s*=\s*(["'])([\w.-]+)\1/)?.[2] || null;
   if (/\.gradle(?:\.kts)?$/.test(file)) {
     // implementation 'group:artifact:version', whatever the configuration is called, also inside platform(...).
     const s = t.match(/^[A-Za-z_][\w.]*\s*\(?\s*(?:(?:platform|enforcedPlatform|testFixtures)\s*\(\s*)?["']([\w.-]+:[\w.-]+)(?::[^"'\s]*)?["']/);
@@ -93,14 +110,14 @@ export async function checkEdit(mem: Memory, rel: string, added: string[]): Prom
 
 // NuGet package IDs are case-insensitive; retain the manifest spelling in the finding.
 function depKey(name: string | null, file: string): string | null {
-  return name && /\.csproj$/.test(file) ? name.toLowerCase() : name;
+  return name && NUGET.test(file) ? name.toLowerCase() : name;
 }
 
 /** The commit that took a dependency out of a manifest for the last time, if one did. */
 async function removalOf(mem: Memory, ref: string, file: string, name: string): Promise<string | null> {
   const maven = MAVEN.test(file);
   const text = file.endsWith(".json") ? `"${name}"` : name.split(":").pop()!;
-  const shas = await G.touchedText(mem.root, ref, file, text, 5, /\.csproj$/.test(file));
+  const shas = await G.touchedText(mem.root, ref, file, text, 5, NUGET.test(file));
   // A new group on the same artifact leaves its name in place, so look at the lines too. This comes second: a group is
   // often shared by many packages, and their changes would hide the one that matters.
   if (maven) shas.push(...await G.touchedText(mem.root, ref, file, name.replace(/\./g, "\\.").replace(":", "|"), 5, false, true));
@@ -197,10 +214,27 @@ export async function check(mem: Memory, o: CheckOptions = {}): Promise<CheckRep
           message: `Adds back ${name}, which "${d?.title || c?.subject || sha.slice(0, 7)}" removed${said ? `. Why: "${clip(said.text, 200)}"` : `${by ? ` (${by})` : ""}. No reason was written down`}` });
       }
     }
-    // 4. What earlier decisions asked of changes to this file.
+    // 4. A package taken out that was taken out before and had to come back.
+    if (/(?:^|\/)package\.json$/.test(f.path)) {
+      const names = (lines: string[]) => lines.map((l) => depName(l, f.path)).filter((n): n is string => n !== null);
+      const removed = names(f.removed), stays = new Set(names(f.added));
+      const before = removed.length ? names(await G.linesAt(mem.root, start, f.path)) : [];
+      const count = (list: string[], n: string) => list.filter((x) => x === n).length;
+      const out = [...new Set(removed)].filter((n) => !stays.has(n) && count(before, n) === count(removed, n));
+      const past = out.length ? await explainedComebacks(mem, { ref: start, file: f.path }) : [];
+      for (const name of out) {
+        const steps = past.find((c) => c.name === name)?.steps;
+        const [was, back] = steps?.slice(-2) || [];
+        if (back?.what !== "back" || was?.what !== "removed") continue;
+        const said = saidOf(back);
+        findings.push({ level: "warn", file: f.path, line: name, decision: back.decision,
+          message: `Removes ${name}, which was removed before ("${clip(was.decision?.title || was.subject, 90)}") and put back after ${gone(was.at, back.at)} by "${clip(back.decision?.title || back.subject, 90)}"${said ? `. Why it came back: "${clip(said, 220)}"` : ""}` });
+      }
+    }
+    // 5. What earlier decisions asked of changes to this file.
     const asked = decisions.filter((d) => d.constraints.length && !d.revertedBy).slice(0, 2);
     for (const d of asked) findings.push({ level: "info", file: f.path, lineNo: f.addedAt[0], decision: d, message: `"${d.title}" asks: "${clip(d.constraints[0].text, 220)}"` });
-    // 5. Recently reverted here.
+    // 6. Recently reverted here.
     const reverts = (idx.reverts[f.path] || []).filter((s) => !own.has(s)).map((s) => mem.store.commits()[s]).filter((c) => c && Date.now() - new Date(c.at).getTime() < 120 * 86_400_000);
     if (reverts.length) findings.push({ level: "info", file: f.path, message: `Changes here were reverted recently: "${reverts[0].subject}"` });
   }

@@ -77,6 +77,18 @@ $ ctrlwhy check
 
 (Shortened to fit. The first run on Express takes about 15 seconds, after that it is instant.)
 
+The other way round too. In Preact, `prop-types` looks unused, so you remove it:
+
+```text
+$ ctrlwhy check
+⚠ package.json (`prop-types`): Removes prop-types, which was removed before and put back after 1 day. Why it came back:
+  "This wasn't caught by our CI because a `devDependency` pulled in `prop-types` too."
+  https://github.com/preactjs/preact/pull/1467
+```
+
+`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists every npm package your project removed and later put back. In 320 popular JavaScript projects,
+[1 in 11 removed packages came back](https://ctrlwhy.web.app/came-back).
+
 Most reasons live in pull requests. On GitHub, set `GITHUB_TOKEN` or run `gh auth login`. On GitLab, set `GITLAB_TOKEN`
 (and `GITLAB_HOST` for your own server). Then run `ctrlwhy sync --github`.
 
