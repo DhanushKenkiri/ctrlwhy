@@ -25,6 +25,8 @@
   updates" and "Previously, the error was ignored" say why a change was made, and they were passed over. In 24 popular
   projects that adds 147 reasons, and 82 commits that seemed to have none now have one.
 - A sentence is no longer cut in two at "e.g." or "i.e.".
+- **[ctrlwhy.web.app/try](https://ctrlwhy.web.app/try)** also reads the commit next to it: when a line's own commit gives no
+  reason, but another commit of the same pull request changed the same file and does, that reason is shown.
 - "Thanks to @ann for the report" is no longer shown as the reason for a line. "Faster thanks to the shared pool" still is.
 - When you run Ctrl+Why from a clone in a folder of another name, connecting Claude Code twice no longer adds its hooks
   twice, and `disconnect` removes them.

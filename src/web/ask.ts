@@ -46,10 +46,16 @@ export async function ask(link: Link, o: { token?: string; say?: (text: string) 
 
   let versions = 0;
   const name = path.split("/").pop();
+  const meta = (c: ApiCommit) => parseCommit({ sha: c.sha, parents: c.parents.map((x) => x.sha).join(" "), author: c.commit.author.name, email: c.commit.author.email, at: c.commit.author.date, committer: c.commit.committer.name, committedAt: c.commit.committer.date, message: c.commit.message, rest: "" });
+  // A rebase gives a commit another sha, but leaves these as they were.
+  const same = (c: CommitMeta) => `${c.at} ${c.subject}`;
+  const touched = new Map<string, CommitMeta>();
   const h: History<CommitMeta> = {
     async commits(p, r, page) {
       const list = (await api<ApiCommit[]>(`/commits?path=${encodeURIComponent(p)}&sha=${encodeURIComponent(r)}&per_page=100&page=${page}`)) || [];
-      return list.map((c) => parseCommit({ sha: c.sha, parents: c.parents.map((x) => x.sha).join(" "), author: c.commit.author.name, email: c.commit.author.email, at: c.commit.author.date, committer: c.commit.committer.name, committedAt: c.commit.committer.date, message: c.commit.message, rest: "" }));
+      const commits = list.map(meta);
+      for (const c of commits) touched.set(same(c), c);
+      return commits;
     },
     text: (p, r) => raw(p, r),
     async renamedFrom(sha, p) { return (await api<ApiCommit>(`/commits/${sha}`))?.files?.find((f) => f.filename === p)?.previous_filename || null; },
@@ -88,6 +94,14 @@ export async function ask(link: Link, o: { token?: string; say?: (text: string) 
       issues: issues.map((i) => ({ number: i!.number, title: i!.title, body: i!.body || "", user: i!.user?.login || "", url: i!.html_url })), fetchedAt: "",
     };
     d = readPullRequest(pr, [c], web);
+    // The reason can be in the commit next to it: one adds a method, the next uses it and says why. That commit counts if it
+    // is in the same pull request and changed the same file, and if whoever wrote this one gave no reason. A squashed
+    // commit already has the messages of them all.
+    if (!c.prs.includes(p.number) && !d.why.some((q) => q.source !== "review" && q.source !== "comment")) {
+      const near = ((await api<ApiCommit[]>(`/pulls/${p.number}/commits?per_page=50`)) || []).map((x) => touched.get(same(meta(x)))).filter((x) => x && x.sha !== c.sha && x.parents.length < 2);
+      const why = near.flatMap((x) => readCommit(x!, web)?.why || []).slice(0, 3);
+      if (why.length) { d.why = [...why, ...d.why]; d.context = undefined; }
+    }
   } else d = readCommit(c, web);
 
   const from = Math.max(1, line - 4), to = Math.min(src.length, line + 4);

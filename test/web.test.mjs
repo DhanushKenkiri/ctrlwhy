@@ -70,6 +70,44 @@ describe("finding a line's commit without git", () => {
     assert.equal(W.rewrittenFrom(["a", "return total;", "b"], ["a", "open(file)", "b"], 1), -1);
   });
 
+  it("reads the commit next to it in the same pull request when the line's own commit gives no reason", async () => {
+    // As in psf/requests#4513: one commit adds get_policy(), the next uses it and says why.
+    const sha = (n) => String(n).repeat(40), at = (n) => `2026-01-0${n}T10:00:00Z`;
+    const commit = (n, message, parents = n > 1 ? [sha(n - 1)] : []) => ({ sha: sha(n), parents: parents.map((s) => ({ sha: s })), html_url: "", commit: { message, author: { name: "Lou", email: "l@example.com", date: at(n) }, committer: { name: "Lou", date: at(n) } } });
+    const files = { 1: "start\n", 2: "start\nget\n", 3: "start\nget\ncopy\n", 5: "start\nget\ncopy\nend\n" };
+    const setup = (second = "Add a public method to get the policy") => {
+      const inFile = [commit(5, "Say where it ends", [sha(4)]), commit(3, "Copy the policy too\n\nWithout it, the policy would get lost while making a request."), commit(2, second), commit(1, "Start")];
+      const other = commit(4, "Speed up the docs\n\nThe build was too slow because it ran twice.");
+      const pull = { number: 7, title: "Copy the policy", body: "", user: { login: "lou" }, state: "closed", created_at: at(4), merged_at: at(4), html_url: "https://github.com/o/r/pull/7" };
+      // What was rebased has other shas in the pull request than in the history.
+      const inPull = [inFile[2], inFile[1], other].map((c, i) => ({ ...c, sha: String(i).repeat(40).replace(/^./, "f") }));
+      const asked = [];
+      const answers = {
+        [`/commits/${sha(2)}/pulls`]: [pull], [`/commits/${sha(5)}/pulls`]: [], "/pulls/7/reviews": [], "/pulls/7/comments": [], "/pulls/7/commits": inPull,
+        "/issues/7/comments": [{ user: { login: "ann" }, body: "We looked to support this before, but it had some nuances.", created_at: at(4), html_url: "" }],
+      };
+      const fake = async (url) => {
+        const u = new URL(url), reply = (x) => ({ ok: x !== undefined, status: x === undefined ? 404 : 200, headers: new Headers(), json: async () => x, text: async () => x });
+        if (u.host === "raw.githubusercontent.com") { const ref = u.pathname.split("/")[3]; return reply(files[ref === "main" ? 5 : ref[0]]); }
+        const p = u.pathname.replace("/repos/o/r", ""); asked.push(p);
+        return reply(p === "/commits" ? (u.searchParams.get("page") === "1" ? inFile : []) : answers[p]);
+      };
+      return { fake, asked };
+    };
+    const ask = async (line, s) => { const real = globalThis.fetch; globalThis.fetch = s.fake; try { return await A.ask(A.parseLink(`https://github.com/o/r/blob/main/a.txt#L${line}`)); } finally { globalThis.fetch = real; } };
+    const s = setup(), a = await ask(2, s);
+    assert.equal(a.commit.sha, sha(2));
+    assert.deepEqual(a.decision.why.map((q) => [q.text, q.source, q.ref]), [
+      ["Without it, the policy would get lost while making a request.", "commit", sha(3)],
+      ["We looked to support this before, but it had some nuances.", "comment", "pr#7"],
+    ]);
+    // Its own reason is enough: nothing more is asked of GitHub, which allows 60 questions an hour.
+    const own = setup("Add a public method\n\nSubclasses had to read a private field, because there was no other way."), b = await ask(2, own);
+    assert.match(b.decision.why[0].text, /private field/);
+    assert.ok(!own.asked.includes("/pulls/7/commits"));
+    assert.ok(s.asked.includes("/pulls/7/commits"));
+  });
+
   it("reads GitHub links, and says what is wrong with the others", () => {
     const at = (s) => { const l = A.parseLink(s); return [l.owner, l.repo, l.rest.join("/"), l.line, l.end]; };
     assert.deepEqual(at("https://github.com/psf/requests/blob/main/src/a.py#L300"), ["psf", "requests", "main/src/a.py", 300, undefined]);

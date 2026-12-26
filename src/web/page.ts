@@ -20,8 +20,8 @@ function said(text: string): Node[] {
   return text.split(/(`[^`]+`)/).filter(Boolean).map((p) => (/^`.+`$/.test(p) ? el("code", {}, p.slice(1, -1)) : document.createTextNode(p)));
 }
 const WHERE: Record<string, string> = { commit: "in the commit", pr: "in the pull request", review: "in the review", comment: "in the discussion", issue: "in the issue" };
-function quote(q: Quote, big = false): HTMLElement {
-  const by = [q.author, WHERE[q.source] || q.source].filter(Boolean).join(", ");
+function quote(q: Quote, sha: string, big = false): HTMLElement {
+  const by = [q.author, q.source === "commit" && q.ref !== sha ? "in another commit of the pull request" : WHERE[q.source] || q.source].filter(Boolean).join(", ");
   return el("figure", { class: big ? "q big" : "q" }, el("blockquote", {}, "“", ...said(q.text), "”"), el("figcaption", {}, q.url ? out(q.url, by) : by));
 }
 const date = (iso: string) => new Date(iso).toLocaleDateString("en", { year: "numeric", month: "long", day: "numeric" });
@@ -40,8 +40,8 @@ function show(a: Answer): void {
   const first = d?.why[0], title = d?.title || a.commit.subject;
   // Chat in the thread is often about the work and not about the line, so it only counts when it is all there is.
   const also = [...(d?.why.slice(1) || []), ...(d?.constraints || []), ...(d?.rejected || []), ...(first ? [] : d?.context || [])].filter((q) => q.source !== "comment").slice(0, 3);
-  const parts: Kid[] = first ? [quote(first, true)] : [el("p", { class: "none" }, also.length ? "The change that put it there:" : "Nobody wrote a reason down. All there is is the change that put it there:"), el("p", { class: "title" }, ...said(title))];
-  if (also.length) parts.push(el("section", {}, el("h2", {}, "Also written about it"), ...also.map((q) => quote(q))));
+  const parts: Kid[] = first ? [quote(first, a.commit.sha, true)] : [el("p", { class: "none" }, also.length ? "The change that put it there:" : "Nobody wrote a reason down. All there is is the change that put it there:"), el("p", { class: "title" }, ...said(title))];
+  if (also.length) parts.push(el("section", {}, el("h2", {}, "Also written about it"), ...also.map((q) => quote(q, a.commit.sha))));
 
   const approvers = (d?.approvedBy || []).filter((n) => !/\[bot\]$/.test(n));
   const facts = el("p", { class: "facts" }, first ? el("b", {}, ...said(title)) : "", first ? ". " : "",
