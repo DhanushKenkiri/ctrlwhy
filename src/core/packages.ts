@@ -11,8 +11,8 @@ export interface Comeback { file: string; name: string; here: boolean; steps: Pa
 const DAY = 86_400_000;
 const SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 export interface Version { sha: string; at: string; author: string; subject: string; deps: Set<string> }
-const FILES = [":(glob)**/package.json", ":(glob)**/Cargo.toml"];
-const cargo = (file: string) => /(?:^|\/)Cargo\.toml$/.test(file);
+const FILES = [":(glob)**/package.json", ":(glob)**/Cargo.toml", ":(glob)**/requirements.txt"];
+const manifest = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 const OURS = (file: string) => !/(?:^|\/)node_modules\//.test(file);
 
 // Extract crate keys, not TOML values. Keep statements together across arrays, tables and
@@ -111,10 +111,26 @@ function cargoPackages(text: string): Set<string> | null {
   return deps;
 }
 
+// Only named requirements identify a distribution. Do not follow includes, paths or bare URLs.
+function requirements(text: string): Set<string> {
+  const deps = new Set<string>();
+  const lines = text.replace(/^[ \t]*#.*$/gm, "").replace(/\\\r?\n/g, "");
+  for (const line of lines.split("\n")) {
+    const spec = line.trim().split(/\s+(?:#|--)/, 1)[0];
+    const name = spec.match(/^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?=\s*(?:$|\[|@|;|\(|[<>]|[=~!]=))/)?.[1];
+    if (name === spec && /\.(?:whl|zip|tgz|tbz|txz|tlz|tar(?:\.(?:gz|bz2|xz|lz|lzma))?)$/i.test(name)) continue;
+    if (name) deps.add(name.toLowerCase().replace(/[-_.]+/g, "-"));
+  }
+  return deps;
+}
+
 export function packagesIn(text: string | undefined, file = "package.json"): Set<string> | null {
-  if (cargo(file)) return text === undefined ? null : cargoPackages(text.replace(/^\uFEFF/, ""));
+  if (text === undefined) return null;
+  const content = text.replace(/^\uFEFF/, "");
+  if (manifest(file) === "Cargo.toml") return cargoPackages(content);
+  if (manifest(file) === "requirements.txt") return requirements(content);
   try {
-    const j = JSON.parse((text || "").replace(/^\uFEFF/, "")) as Record<string, unknown>;
+    const j = JSON.parse(content) as Record<string, unknown>;
     return new Set(SECTIONS.flatMap((s) => (j[s] && typeof j[s] === "object" ? Object.keys(j[s] as object) : [])));
   } catch { return null; }
 }
@@ -214,7 +230,7 @@ export async function comebacks(root: string, o: { ref?: string; file?: string }
   const joined = await joinedIn(root, [...left]);
   const found: Comeback[] = [];
   for (const [file, names] of maybe) {
-    const elsewhere = (sha: string, name: string) => [...(joined.get(sha) || [])].some((x) => x.endsWith("\0" + name) && x !== file + "\0" + name && cargo(x.split("\0")[0]) === cargo(file));
+    const elsewhere = (sha: string, name: string) => [...(joined.get(sha) || [])].some((x) => x.endsWith("\0" + name) && x !== file + "\0" + name && manifest(x.split("\0")[0]) === manifest(file));
     found.push(...storiesOf(file, all.get(file)!, elsewhere).filter((c) => names.has(c.name)));
   }
   const when = (c: Comeback) => Date.parse(c.steps[c.steps.length - 1].at);

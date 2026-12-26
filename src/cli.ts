@@ -72,7 +72,7 @@ Reading the memory
   search <query>                        Search decisions, rules and history.
   history <path>                        Decisions that touched a file or folder.
   recent                                The latest decisions with reasons.
-  packages [manifest]                   npm packages and Cargo crates removed here and later put back, and why.
+  packages [manifest]                   npm, Cargo and Python packages removed here and later put back, and why.
   check [--staged] [--strict]           Check your changes against decisions and rules.
   check --base origin/main              Check a whole branch (a pull request) against its base.
         [--format github]               ...as GitHub annotations on the changed lines.
