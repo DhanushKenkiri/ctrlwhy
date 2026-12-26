@@ -21,7 +21,7 @@ export { Memory } from "./core/memory";
 export type { ContextAnswer, OpenOptions, SearchHit, SyncOptions, SyncReport, WhyAnswer, WhyLine } from "./core/memory";
 export { tools, TOOLS, callTool } from "./core/tools";
 export type { AgentTool, ToolDefinition } from "./core/tools";
-export { check, checkEdit, linesAddedByEdit, renderCheck, renderGitHub } from "./core/guard";
+export { check, checkEdit, linesAddedByEdit, textAfterEdit, renderCheck, renderGitHub } from "./core/guard";
 export type { CheckOptions, CheckReport, Finding } from "./core/guard";
 export { comebacks, explainedComebacks, renderComebacks } from "./core/packages";
 export type { Comeback, PackageStep } from "./core/packages";

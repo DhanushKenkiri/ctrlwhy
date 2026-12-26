@@ -17,7 +17,11 @@ export interface Finding {
   rule?: Rule;
 }
 
-export interface CheckOptions { diff?: string; staged?: boolean; base?: string }
+export interface CheckOptions {
+  diff?: string; staged?: boolean; base?: string;
+  /** For an edit that is not made yet: the one file in `diff`, as it is now and as the edit will leave it. */
+  edit?: { before: string[]; after: string[] };
+}
 export interface CheckReport { findings: Finding[]; files: number; base?: string }
 
 const SIGNIFICANT = (l: string) => {
@@ -133,16 +137,32 @@ export function linesAddedByEdit(tool: string, input: Record<string, unknown>, c
   return lines(whole).filter((l) => !before.has(l.trim()));
 }
 
+/** The file as a coding agent's edit will leave it, or null when the edit names text that is not there. */
+export function textAfterEdit(tool: string, input: Record<string, unknown>, current: string | null): string | null {
+  const text = (s: unknown) => (typeof s === "string" ? s.replace(/\r\n/g, "\n") : null);
+  if (tool === "Write") return text(input.content);
+  const edits = tool === "MultiEdit" && Array.isArray(input.edits) ? (input.edits as Array<Record<string, unknown>>) : tool === "Edit" ? [input] : [];
+  let after = text(current ?? "")!;
+  for (const e of edits) {
+    const old = text(e.old_string), now = text(e.new_string);
+    if (old === null || now === null || !after.includes(old)) return null;
+    after = e.replace_all && old ? after.split(old).join(now) : after.replace(old, () => now);
+  }
+  return edits.length ? after : null;
+}
+
 /**
  * Checks an edit before a coding agent makes it. Returns the most serious conflict (a broken team rule, or code or a
  * dependency that a decision removed coming back), or null. Notes about earlier decisions are left to the briefing.
+ * Give the file before and after the edit too: in a Pipfile, a pom.xml or an environment.yml, an added line only names a
+ * package because of the lines around it.
  */
-export async function checkEdit(mem: Memory, rel: string, added: string[]): Promise<Finding | null> {
+export async function checkEdit(mem: Memory, rel: string, added: string[], edit?: CheckOptions["edit"]): Promise<Finding | null> {
   const body = added.filter((l) => l.trim());
   if (!body.length) return null;
-  // This synthetic diff has no source positions; Maven can only identify complete declarations in it.
+  // This synthetic diff has no source positions; without `edit`, Maven can only identify complete declarations in it.
   const diff = [`diff --git a/${rel} b/${rel}`, `--- a/${rel}`, `+++ b/${rel}`, `@@ -1,0 +1,${body.length} @@`, ...body.map((l) => "+" + l)].join("\n");
-  const r = await check(mem, { diff });
+  const r = await check(mem, { diff, edit });
   return r.findings.find((f) => f.level === "block") || r.findings.find((f) => f.level === "warn") || null;
 }
 
@@ -228,27 +248,25 @@ export async function check(mem: Memory, o: CheckOptions = {}): Promise<CheckRep
     // 3. A dependency that was taken out, added again. Git knows when it left, whatever the commit was called.
     if (MANIFEST.test(f.path)) {
       const before = await G.linesAt(mem.root, start, f.path);
+      // An agent's edit adds only what is neither committed nor in the file already.
+      const known = o.edit ? [before, o.edit.before] : [before];
       let had: Set<string | null>;
       let candidates: Dependency[];
       const maven = MAVEN.test(f.path);
-      const readSection = sectionReader(f.path);
-      if (maven) {
-        had = new Set(mavenDependencies(before).map(d => d.key));
-        // Zero-context diffs can separate a coordinate from its unchanged XML tags.
-        const removed = new Set(f.removedAt);
-        const after = before.filter((_, i) => !removed.has(i + 1));
-        for (const [i, line] of f.added.entries()) after.splice(f.addedAt[i] - 1, 0, line);
-        candidates = mavenDependencies(after, new Set(f.addedAt));
-      } else if (readSection) {
-        had = new Set(readSection(before).map(d => d.key));
-        // Section headers give the added lines their meaning, so apply the diff before reading them.
-        const removed = new Set(f.removedAt);
-        const after = before.filter((_, i) => !removed.has(i + 1));
-        for (const [i, line] of f.added.entries()) after.splice(f.addedAt[i] - 1, 0, line);
-        const addedAt = new Set(f.addedAt);
-        candidates = readSection(after).filter(d => addedAt.has(d.lineNo));
+      const readSection = maven ? mavenDependencies : sectionReader(f.path);
+      if (readSection) {
+        had = new Set(known.flatMap((lines) => readSection(lines)).map(d => d.key));
+        if (o.edit) candidates = readSection(o.edit.after);
+        else {
+          // Section headers and XML tags give the added lines their meaning, so apply the diff before reading them.
+          const removed = new Set(f.removedAt);
+          const after = before.filter((_, i) => !removed.has(i + 1));
+          for (const [i, line] of f.added.entries()) after.splice(f.addedAt[i] - 1, 0, line);
+          const addedAt = new Set(f.addedAt);
+          candidates = maven ? mavenDependencies(after, addedAt) : readSection(after).filter(d => addedAt.has(d.lineNo));
+        }
       } else {
-        had = new Set(before.map(l => depKey(depName(l, f.path), f.path)));
+        had = new Set(known.flat().map(l => depKey(depName(l, f.path), f.path)));
         candidates = f.added.flatMap((line, i) => {
           const name = depName(line, f.path);
           return name ? [{ key: depKey(name, f.path)!, name, lineNo: f.addedAt[i] }] : [];

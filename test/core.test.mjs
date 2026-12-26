@@ -238,6 +238,13 @@ describe("a repository's memory", () => {
     assert.deepEqual(A.linesAddedByEdit("Edit", { old_string: "a\nb", new_string: "a\nc\nd" }, null), ["c", "d"]);
     assert.deepEqual(A.linesAddedByEdit("MultiEdit", { edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "p\nq" }] }, null), ["y", "q"]);
     assert.deepEqual(A.linesAddedByEdit("Write", { content: "one\ntwo\nthree" }, "one\nthree"), ["two"]);
+    assert.equal(A.textAfterEdit("Edit", { old_string: "b\n", new_string: "$& c\n" }, "a\r\nb\r\nb\r\n"), "a\n$& c\nb\n");
+    assert.equal(A.textAfterEdit("Edit", { old_string: "b", new_string: "c", replace_all: true }, "a b b"), "a c c");
+    assert.equal(A.textAfterEdit("MultiEdit", { edits: [{ old_string: "a", new_string: "b" }, { old_string: "b", new_string: "c" }] }, "a"), "c");
+    assert.equal(A.textAfterEdit("Edit", { old_string: "", new_string: "new file" }, null), "new file");
+    assert.equal(A.textAfterEdit("Write", { content: "one" }, "two"), "one");
+    assert.equal(A.textAfterEdit("Edit", { old_string: "not there", new_string: "x" }, "a"), null);
+    assert.equal(A.textAfterEdit("NotebookEdit", { new_source: "x" }, "a"), null);
     const hit = await A.checkEdit(mem, "src/db.ts", ["export const pool = createPool({ size: 20, idleTimeoutMillis: 30000 });"]);
     assert.equal(hit?.level, "warn");
     assert.match(hit.message, /Brings back code that "Use a single connection instead of a pool" removed/);

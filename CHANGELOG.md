@@ -7,6 +7,11 @@
   Thanks to [@rajumuke-dev](https://github.com/rajumuke-dev) (#24, #25, #26, #27, #28).
 - **Conda.** The same for `environment.yml`: channels, pip options and local folders are left out.
   Thanks to [@2300031984](https://github.com/2300031984) (#35).
+- **Pipenv.** The same for a `Pipfile`: sources, scripts and Python settings are left out.
+  Thanks to [@stefanraito](https://github.com/stefanraito) (#36).
+- **A coding agent that puts a package back is stopped in these files too.** An agent's edit shows only the lines it adds.
+  In a `Pipfile`, an `environment.yml` or a `pom.xml` such a line says nothing without the section around it, so the agent
+  went ahead. The file is now read as the edit will leave it.
 - **Fewer false warnings.** GitHub lists the titles of the commits it squashed in the message of a merged pull request.
   "Don't load default CAs yet" was shown as something later changes must respect. In 18 popular projects, 96 of 307 such
   instructions were wrong; they are gone. Words that a sentence only quotes, like the name of a test, no longer count either.

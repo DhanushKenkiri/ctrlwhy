@@ -123,6 +123,48 @@ describe("Claude Code hooks", () => {
     assert.match(plain.hookSpecificOutput.additionalContext, /Ctrl\+Why, before you edit src\/db\.ts/);
   });
 
+  it("stops an agent that puts back a package whose file needs its section to be read", () => {
+    const project = makeRepo();
+    const maven = (id, version) => `    <dependency>\n      <groupId>org.demo</groupId>\n      <artifactId>${id}</artifactId>\n      <version>${version}</version>\n    </dependency>\n`;
+    const files = {
+      "Pipfile": (deps) => `[[source]]\nname = "pypi"\n\n[packages]\nclick = "*"\n${deps ? 'requests = "*"\n' : ""}\n[scripts]\nlint = "ruff check"\n`,
+      "environment.yml": (deps) => `name: demo\nchannels:\n  - conda-forge\ndependencies:\n  - numpy=1.26\n${deps ? "  - requests=2.31\n" : ""}`,
+      "pom.xml": (deps) => `<project>\n  <dependencies>\n${maven("stable", "1.0")}${deps ? maven("requests", "1.0") : ""}  </dependencies>\n</project>\n`,
+    };
+    for (const [name, text] of Object.entries(files)) project.write(name, text(true));
+    project.commit("Add an HTTP client");
+    for (const [name, text] of Object.entries(files)) project.write(name, text(false));
+    project.commit("Drop requests\n\nWe removed it because the app now runs offline and must never call the network.");
+    assert.equal(run(["init"], project.dir).status, 0);
+    let n = 0;
+    const edit = (name, old_string, new_string) => hook("PreToolUse", { session_id: `packages-${n++}`, cwd: project.dir, tool_name: "Edit", tool_input: { file_path: path.join(project.dir, name), old_string, new_string } })?.hookSpecificOutput;
+    const stopped = (out) => {
+      assert.equal(out?.permissionDecision, "deny");
+      assert.match(out.permissionDecisionReason, /(?:Adds back requests, which|Brings back code that) "Drop requests" removed/);
+      assert.match(out.permissionDecisionReason, /must never call the network/);
+    };
+    const passes = (out) => assert.notEqual(out?.permissionDecision, "deny", out?.permissionDecisionReason);
+
+    stopped(edit("Pipfile", 'click = "*"', 'click = "*"\nrequests = ">=2"'));
+    stopped(edit("environment.yml", "  - numpy=1.26\n", "  - numpy=1.26\n  - requests\n"));
+    stopped(edit("pom.xml", "  </dependencies>", `${maven("requests", "2.0")}  </dependencies>`));
+    // Changing one word of a line counts too: the edit itself never shows a whole package.
+    stopped(edit("environment.yml", "numpy", "requests"));
+    stopped(edit("pom.xml", "<artifactId>stable", "<artifactId>requests"));
+    // Rewriting the whole file is caught as well.
+    stopped(hook("PreToolUse", { session_id: "packages-write", cwd: project.dir, tool_name: "Write", tool_input: { file_path: path.join(project.dir, "Pipfile"), content: files.Pipfile(true) } })?.hookSpecificOutput);
+
+    // The same word where it is not a package, and a new version of a package that stayed.
+    passes(edit("Pipfile", 'lint = "ruff check"', 'lint = "ruff check"\nrequests = "python get.py"'));
+    passes(edit("environment.yml", "  - conda-forge\n", "  - conda-forge\n  - requests\n"));
+    passes(edit("Pipfile", 'click = "*"', 'click = ">=8"'));
+    // Someone put it back already and has not committed yet: a later edit elsewhere is not to blame for it.
+    for (const [name, text] of Object.entries(files)) project.write(name, text(true));
+    passes(edit("Pipfile", 'click = "*"', 'click = ">=8"'));
+    passes(edit("environment.yml", "numpy=1.26", "numpy=2.0"));
+    passes(edit("pom.xml", "<artifactId>stable</artifactId>\n      <version>1.0", "<artifactId>stable</artifactId>\n      <version>1.1"));
+  });
+
   it("learns from a failed command and a correction, and tells the user", () => {
     hook("PostToolUse", { tool_name: "Edit", tool_input: { file_path: path.join(repo.dir, "src", "db.ts") }, tool_response: {} });
     assert.equal(hook("PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "yarn test" }, error: "Exit code 1\nerror Command \"test\" not found." }), null);

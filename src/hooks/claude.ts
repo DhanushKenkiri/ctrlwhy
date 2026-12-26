@@ -4,7 +4,7 @@
 // own words, and asked to check with the user; if it tries the same edit again, it goes through.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkEdit, linesAddedByEdit } from "../core/guard";
+import { checkEdit, linesAddedByEdit, textAfterEdit } from "../core/guard";
 import { hiddenFailure, isCorrection, learnFromSession, normalizeCommand, record } from "../core/learn";
 import { Memory } from "../core/memory";
 import { renderDecision, renderRule } from "../core/render";
@@ -130,7 +130,9 @@ export async function runHook(event: string): Promise<void> {
         // An edit that undoes a decision or breaks a team rule is stopped once, with the reason.
         let current: string | null = null;
         try { current = fs.readFileSync(path.isAbsolute(f) ? f : path.join(m.root, f), "utf8"); } catch { /* a new file */ }
-        const conflict = await checkEdit(m, r, linesAddedByEdit(tool, input.tool_input || {}, current)).catch(() => null);
+        const after = textAfterEdit(tool, input.tool_input || {}, current);
+        const edit = after === null ? undefined : { before: (current ?? "").split(/\r?\n/), after: after.split("\n") };
+        const conflict = await checkEdit(m, r, linesAddedByEdit(tool, input.tool_input || {}, current), edit).catch(() => null);
         if (conflict) {
           const key = `stop:${conflict.rule?.id || conflict.decision?.id || conflict.message.slice(0, 80)}`;
           if (!done.has(key)) {
