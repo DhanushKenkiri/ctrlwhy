@@ -93,7 +93,7 @@ a note: something an earlier decision asked of changes to this file, or a depend
 
 The npm packages and Cargo crates that were removed from a package.json or Cargo.toml and later put back, newest first. Each has `file`, `name`, `here`
 (is it there now) and `steps`: `what` (`"removed"` or `"back"`), `sha`, `at`, `author`, `subject` and the `decision`
-behind it, if one was found.
+behind it, if one was found. A Cargo.toml that writes its whole dependency list as one inline table is skipped.
 
 ```js
 import { explainedComebacks } from "ctrlwhy";

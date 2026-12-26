@@ -2,7 +2,10 @@
 
 ## Next
 
-- `ctrlwhy packages` also reads Cargo crate history, including workspace and target dependencies (#34).
+- **Rust.** `ctrlwhy packages` also lists the crates a project took out of a `Cargo.toml` and later put back, with the
+  reason: build, dev, workspace and target dependencies too. Thanks to [@AnkitPorwal04](https://github.com/AnkitPorwal04) (#38).
+- **French.** Reasons, rejected options and instructions written in French are found: "parce que", "pour éviter",
+  "au lieu de", "ne pas". Thanks to [@stefanraito](https://github.com/stefanraito) (#37).
 - **Dart, Swift, Elixir, Gradle version catalogs and NuGet central versions.** `check` notices when a package someone took
   out of `pubspec.yaml`, `Package.swift`, `mix.exs`, `libs.versions.toml` or `Directory.Packages.props` comes back.
   Thanks to [@rajumuke-dev](https://github.com/rajumuke-dev) (#24, #25, #26, #27, #28).

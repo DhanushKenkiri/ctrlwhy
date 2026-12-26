@@ -86,10 +86,8 @@ $ ctrlwhy check
   https://github.com/preactjs/preact/pull/1467
 ```
 
-`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists npm packages your project removed and later put back.
-The `ctrlwhy packages` command also reads Rust crate names declared in the ordinary, workspace and target-specific dependency tables of `Cargo.toml`; use `ctrlwhy packages Cargo.toml` to limit it to that file. Whole dependency maps written as inline tables are skipped.
-
-In 320 popular JavaScript projects,
+`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists every npm package your project removed and later put back.
+The next version does the same for Rust crates in a `Cargo.toml`. In 320 popular JavaScript projects,
 [1 in 11 removed packages came back](https://ctrlwhy.web.app/came-back).
 
 Nothing to install for a public repo: type its name at [ctrlwhy.web.app/came-back](https://ctrlwhy.web.app/came-back).
@@ -190,8 +188,10 @@ Issues and pull requests are welcome. The most useful thing you can send is a li
 missed the reason or picked the wrong one. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
 
 Thanks to [@llnzfr](https://github.com/llnzfr) for GitLab and Spanish, [@Rynia](https://github.com/Rynia) for Maven
-and Gradle, [@AnkitPorwal04](https://github.com/AnkitPorwal04) for NuGet
-and [@jayantkjais](https://github.com/jayantkjais) for telling Maven packages apart.
+and Gradle, [@AnkitPorwal04](https://github.com/AnkitPorwal04) for NuGet and Rust,
+[@jayantkjais](https://github.com/jayantkjais) for telling Maven packages apart,
+[@rajumuke-dev](https://github.com/rajumuke-dev) for Dart, Swift, Elixir, Gradle catalogs and central NuGet versions,
+[@2300031984](https://github.com/2300031984) for Conda and [@stefanraito](https://github.com/stefanraito) for Pipenv and French.
 
 If it stopped you from deleting the wrong line, a star helps the next person find it.
 
