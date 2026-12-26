@@ -2,6 +2,7 @@
 
 ## Next
 
+- `ctrlwhy packages` also reads Cargo crate history, including workspace and target dependencies (#34).
 - **Dart, Swift, Elixir, Gradle version catalogs and NuGet central versions.** `check` notices when a package someone took
   out of `pubspec.yaml`, `Package.swift`, `mix.exs`, `libs.versions.toml` or `Directory.Packages.props` comes back.
   Thanks to [@rajumuke-dev](https://github.com/rajumuke-dev) (#24, #25, #26, #27, #28).

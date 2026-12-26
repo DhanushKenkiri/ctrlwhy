@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { before, describe, it } from "node:test";
@@ -402,6 +403,66 @@ describe("learning from agent sessions", () => {
     assert.equal(removes.length, 1);
     assert.equal(removes[0].level, "warn");
     assert.match(removes[0].message, /^Removes polyfill, which was removed before \("remove unused polyfill"\) and put back after 6 days by "Restore the polyfill"\. Why it came back: "We need it because Safari 14/);
+  });
+
+  it("tracks Cargo dependencies through real commits and ignores other manifest keys", async () => {
+    const repo = makeRepo();
+    const cargo = (extra, misc = "") => repo.write("Cargo.toml", [
+      "[package]", 'name = "demo"', 'version = "0.1.0"', "[dependencies]",
+      'kept = "1.0"', ...extra, "[features]", "optional = []", misc,
+    ].join("\n") + "\n");
+    cargo(['"serde-json" = { version = "1.0", features = ["std"] }', 'same = "1.0"', 'moved = "1.0"',
+      'transferred = "1.0"', '[build-dependencies.cc]', 'version = "1.0"', "[target.'cfg(unix)'.dependencies]", 'nix = "0.29"']);
+    repo.commit("Add Cargo crates");
+    cargo([], '[dev-dependencies]\ntransferred = "1.0"\n[workspace.dependencies]\nshared = "1.0"');
+    repo.write("crates/tool/Cargo.toml", '[dependencies]\nmoved = "1.0"\n');
+    repo.write("package.json", '{"dependencies":{"same":"1.0.0"}}');
+    const drop = repo.commit("Remove Rust crates and move one to the tool");
+    repo.write("Cargo.toml", "[dependencies"); // incomplete manifest must not start a new removal
+    repo.commit("Broken intermediate Cargo manifest");
+    cargo(['"serde-json" = { version = "2.0" }', 'same = "2.0"', 'moved = "2.0"'],
+      '[dev-dependencies]\ntransferred = "2.0"\n[workspace.dependencies]\nshared = "2.0"\n[build-dependencies.cc]\nversion = "2.0"\n[target."cfg(unix)".dependencies]\nnix = "0.30"');
+    const back = repo.commit("Restore required crates\n\nWe still need these crates because the older runtime uses them.", "Bob");
+
+    const stories = await A.comebacks(repo.dir);
+    assert.deepEqual(stories.map(c => c.name).sort(), ["cc", "nix", "same", "serde-json"]);
+    for (const story of stories) {
+      assert.equal(story.file, "Cargo.toml");
+      assert.deepEqual(story.steps.map(s => s.what), ["removed", "back"]);
+      assert.deepEqual(story.steps.map(s => s.sha), [drop, back]);
+      assert.equal(story.here, true);
+    }
+    assert.deepEqual(await A.comebacks(repo.dir, { file: "Cargo.toml" }), stories);
+    assert.deepEqual(await A.comebacks(repo.dir, { file: "package.json" }), []);
+    const cli = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, "dist", "cli.js"),
+      "packages", "Cargo.toml", "--json"], { cwd: repo.dir, encoding: "utf8" }));
+    assert.deepEqual(cli.map(c => c.name).sort(), ["cc", "nix", "same", "serde-json"]);
+    const mem = await A.Memory.open(repo.dir, { github: "off" });
+    await mem.sync();
+    const rendered = A.renderComebacks(await A.explainedComebacks(mem, { file: "Cargo.toml" }));
+    assert.match(rendered, /serde-json.* in Cargo\.toml/);
+    assert.match(rendered, /We still need these crates because the older runtime uses them\./);
+  });
+
+  it("does not treat strings, arrays, comments or dependency settings as Cargo packages", async () => {
+    const repo = makeRepo();
+    const manifest = (include) => [
+      "[package]", 'name = "demo"', 'version = "1.0"',
+      ...(include ? ['description = """', '[dependencies]', 'ghost = "1.0"', '"""'] : ['description = "short"']),
+      "[dependencies]", 'cargo-core = { git = "https://example.invalid/source#branch" }',
+      ...(include ? ['# commented = "1.0"', '[dependencies.real]', 'version = "1.0"', 'features = [', '  "one", # feature', '  "two"', ']'] : []),
+      "[features]", ...(include ? ['alias = ["cargo-core/default"]'] : []), "[package.metadata]", ...(include ? ['version = "1.0"'] : []),
+    ].join("\n") + "\n";
+    repo.write("crates/app/Cargo.toml", manifest(true));
+    repo.commit("Initial Cargo manifest");
+    repo.write("crates/app/Cargo.toml", 'workspace = { dependencies = { real = "1.0" } }\n');
+    repo.commit("Unsupported whole-table spelling");
+    repo.write("crates/app/Cargo.toml", manifest(false));
+    repo.commit("Remove one crate and change descriptions");
+    repo.write("crates/app/Cargo.toml", manifest(true));
+    repo.commit("Restore one crate");
+    const list = await A.comebacks(repo.dir);
+    assert.deepEqual(list.map(c => [c.file, c.name]), [["crates/app/Cargo.toml", "real"]]);
   });
 
   it("does not call a bad merge or a big move of packages a comeback", async () => {

@@ -91,7 +91,7 @@ a note: something an earlier decision asked of changes to this file, or a depend
 
 ## `explainedComebacks(repo, { file? })`
 
-The npm packages that were removed from a package.json and later put back, newest first. Each has `file`, `name`, `here`
+The npm packages and Cargo crates that were removed from a package.json or Cargo.toml and later put back, newest first. Each has `file`, `name`, `here`
 (is it there now) and `steps`: `what` (`"removed"` or `"back"`), `sha`, `at`, `author`, `subject` and the `decision`
 behind it, if one was found.
 

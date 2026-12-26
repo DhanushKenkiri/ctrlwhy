@@ -1,4 +1,4 @@
-// Packages that were taken out of a package.json and later put back. Someone who thinks a package is unused is often
+// Packages that were taken out of a manifest and later put back. Someone who thinks a package is unused is often
 // not the first to think so. This reads the main line of history only, so work on a branch that never landed is left out.
 import * as G from "./git";
 import type { Memory } from "./memory";
@@ -11,10 +11,108 @@ export interface Comeback { file: string; name: string; here: boolean; steps: Pa
 const DAY = 86_400_000;
 const SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 export interface Version { sha: string; at: string; author: string; subject: string; deps: Set<string> }
-const FILES = ":(glob)**/package.json";
+const FILES = [":(glob)**/package.json", ":(glob)**/Cargo.toml"];
+const cargo = (file: string) => /(?:^|\/)Cargo\.toml$/.test(file);
 const OURS = (file: string) => !/(?:^|\/)node_modules\//.test(file);
 
-export function packagesIn(text: string | undefined): Set<string> | null {
+// Extract crate keys, not TOML values. Keep statements together across arrays, tables and
+// multiline strings so metadata that looks like a dependency declaration cannot become one.
+function tomlStatements(text: string): string[] | null {
+  const statements: string[] = [], stack: string[] = [];
+  let line = "", quote = "";
+  const flush = () => { if (line.trim()) statements.push(line.trim()); line = ""; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (quote.startsWith('"') && c === "\\") {
+        line += c + (text[++i] || "");
+      } else if (text.startsWith(quote, i)) {
+        line += quote;
+        i += quote.length - 1;
+        // TOML multiline strings may have one or two quote characters at their end.
+        if (quote.length === 3) {
+          for (let j = 0; j < 2 && text[i + 1] === c; j++) line += text[++i];
+        }
+        quote = "";
+      } else {
+        if (c === "\n" && quote.length === 1) return null;
+        line += c;
+      }
+    } else if (c === '"' || c === "'") {
+      quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      line += quote;
+      i += quote.length - 1;
+    } else if (c === "#") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (c === "\n" && !stack.length) {
+      flush();
+    } else {
+      if (c === "[" || c === "{") stack.push(c === "[" ? "]" : "}");
+      if ((c === "]" || c === "}") && stack.pop() !== c) return null;
+      line += c;
+    }
+  }
+  if (quote || stack.length) return null;
+  flush();
+  return statements;
+}
+
+const TOML_KEY = /[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'/g;
+const KEY_PATH = new RegExp(`^(?:${TOML_KEY.source})(?:\\s*\\.\\s*(?:${TOML_KEY.source}))*$`);
+const ASSIGNMENT = new RegExp(`^((?:${TOML_KEY.source})(?:\\s*\\.\\s*(?:${TOML_KEY.source}))*)\\s*=\\s*\\S[\\s\\S]*$`);
+
+function tomlKeys(text: string): string[] | null {
+  if (!KEY_PATH.test(text)) return null;
+  try {
+    return (text.match(TOML_KEY) || []).map(key => key.startsWith('"') ? JSON.parse(key) as string
+      : key.startsWith("'") ? key.slice(1, -1) : key);
+  } catch { return null; }
+}
+
+const CARGO_DEPS = /^(?:dependencies|dev[-_]dependencies|build[-_]dependencies)$/;
+
+// The package identity is its manifest key (as in package.json), not its version or settings.
+// Recognise ordinary, workspace and target-specific tables, including [dependencies.foo].
+// This is a dependency reader, not a full TOML parser; skip unsupported whole-table assignments.
+function cargoPackages(text: string): Set<string> | null {
+  const statements = tomlStatements(text);
+  if (!statements) return null;
+  const deps = new Set<string>();
+  let table: string[] = [];
+  const read = (keys: string[], header: boolean) => {
+    const prefix = CARGO_DEPS.test(keys[0] || "") ? 1
+      : keys[0] === "workspace" && keys[1] === "dependencies" ? 2
+      : keys[0] === "target" && CARGO_DEPS.test(keys[2] || "") ? 3 : 0;
+    // A whole inline workspace or target table could itself contain dependencies.
+    if (!prefix) return header || !(
+      (keys[0] === "workspace" && keys.length === 1)
+      || (keys[0] === "target" && keys.length <= 2)
+    );
+    if (keys.length === prefix) return header; // a table is fine; an inline whole dependency map is not read
+    const name = keys[prefix];
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) return false;
+    deps.add(name);
+    return true;
+  };
+  for (const statement of statements) {
+    if (statement.startsWith("[")) {
+      const array = statement.startsWith("[[");
+      if (!statement.endsWith(array ? "]]" : "]")) return null;
+      const keys = tomlKeys(statement.slice(array ? 2 : 1, array ? -2 : -1).trim());
+      if (!keys) return null;
+      table = array ? [""] : keys; // [[bin]] and other array tables are not dependency sections
+      if (!read(table, true)) return null;
+    } else {
+      const assignment = statement.match(ASSIGNMENT);
+      const keys = assignment && tomlKeys(assignment[1]);
+      if (!keys || !read([...table, ...keys], false)) return null;
+    }
+  }
+  return deps;
+}
+
+export function packagesIn(text: string | undefined, file = "package.json"): Set<string> | null {
+  if (cargo(file)) return text === undefined ? null : cargoPackages(text.replace(/^\uFEFF/, ""));
   try {
     const j = JSON.parse((text || "").replace(/^\uFEFF/, "")) as Record<string, unknown>;
     return new Set(SECTIONS.flatMap((s) => (j[s] && typeof j[s] === "object" ? Object.keys(j[s] as object) : [])));
@@ -34,13 +132,13 @@ async function rawChanges(root: string, args: string[], input?: string): Promise
 }
 const real = (blob: string) => !/^0+$/.test(blob);
 
-/** Every version of the package.json files on the main line, oldest first. A version that isn't valid JSON is skipped. */
+/** Every version of the manifests on the main line, oldest first. An unreadable version is skipped. */
 async function versions(root: string, ref: string, file?: string): Promise<Map<string, Version[]>> {
-  const seen = (await rawChanges(root, ["--reverse", ref, "--", file || FILES])).filter((s) => real(s.after));
+  const seen = (await rawChanges(root, ["--reverse", ref, "--", ...(file ? [file] : FILES)])).filter((s) => real(s.after));
   const text = await G.readBlobs(root, [...new Set(seen.map((s) => s.after))]);
   const out = new Map<string, Version[]>();
   for (const { file: f, after, c } of seen) {
-    const deps = packagesIn(text.get(after));
+    const deps = packagesIn(text.get(after), f);
     if (!deps) continue;
     if (!out.has(f)) out.set(f, []);
     out.get(f)!.push({ sha: c[0], at: c[1], author: c[2], subject: c.slice(3).join(" "), deps });
@@ -48,21 +146,21 @@ async function versions(root: string, ref: string, file?: string): Promise<Map<s
   return out;
 }
 
-/** For each commit, the packages that joined a package.json there, as "file\0package". */
+/** For each commit, the packages that joined a manifest there, as "file\0package". */
 async function joinedIn(root: string, shas: string[]): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>();
   if (!shas.length) return out;
-  const seen = await rawChanges(root, ["--no-walk=unsorted", "--stdin", "--", FILES], shas.join("\n") + "\n");
+  const seen = await rawChanges(root, ["--no-walk=unsorted", "--stdin", "--", ...FILES], shas.join("\n") + "\n");
   const text = await G.readBlobs(root, [...new Set(seen.flatMap((s) => [s.before, s.after]).filter(real))]);
   for (const s of seen) {
-    const had = packagesIn(text.get(s.before)) || new Set();
+    const had = packagesIn(text.get(s.before), s.file) || new Set();
     if (!out.has(s.c[0])) out.set(s.c[0], new Set());
-    for (const d of packagesIn(text.get(s.after)) || []) if (!had.has(d)) out.get(s.c[0])!.add(s.file + "\0" + d);
+    for (const d of packagesIn(text.get(s.after), s.file) || []) if (!had.has(d)) out.get(s.c[0])!.add(s.file + "\0" + d);
   }
   return out;
 }
 
-/** What one package.json lost and got back. `moved` says whether a package left it for another package.json. */
+/** What one manifest lost and got back. `moved` says whether a package left it for another manifest of the same kind. */
 export function storiesOf(file: string, vs: Version[], moved: (sha: string, name: string) => boolean): Comeback[] {
   const story = new Map<string, Array<{ in: boolean; i: number }>>();
   const out: Comeback[] = [];
@@ -98,14 +196,14 @@ export function storiesOf(file: string, vs: Version[], moved: (sha: string, name
 }
 
 /**
- * The packages that left a package.json and came back. Moving between dependencies and devDependencies is not leaving,
- * nor is moving to another package.json of the same repository. Left out: a package gone for less than a day (a bad
+ * The packages that left a manifest and came back. Moving between dependency sections is not leaving,
+ * nor is moving to another manifest of the same kind in the repository. Left out: a package gone for less than a day (a bad
  * merge, a quick undo), and commits that swap most of the list at once (a move to a monorepo), because neither was a
  * decision about that one package.
  */
 export async function comebacks(root: string, o: { ref?: string; file?: string } = {}): Promise<Comeback[]> {
   const all = await versions(root, o.ref || "HEAD", o.file);
-  // Reading every package.json of a big monorepo is slow, so look for moves only where something seems to have come back.
+  // Reading every manifest of a big monorepo is slow, so look for moves only where something seems to have come back.
   const maybe = new Map<string, Set<string>>();
   const left = new Set<string>();
   for (const [file, vs] of all) {
@@ -116,7 +214,7 @@ export async function comebacks(root: string, o: { ref?: string; file?: string }
   const joined = await joinedIn(root, [...left]);
   const found: Comeback[] = [];
   for (const [file, names] of maybe) {
-    const elsewhere = (sha: string, name: string) => [...(joined.get(sha) || [])].some((x) => x.endsWith("\0" + name) && x !== file + "\0" + name);
+    const elsewhere = (sha: string, name: string) => [...(joined.get(sha) || [])].some((x) => x.endsWith("\0" + name) && x !== file + "\0" + name && cargo(x.split("\0")[0]) === cargo(file));
     found.push(...storiesOf(file, all.get(file)!, elsewhere).filter((c) => names.has(c.name)));
   }
   const when = (c: Comeback) => Date.parse(c.steps[c.steps.length - 1].at);

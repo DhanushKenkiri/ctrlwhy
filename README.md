@@ -86,7 +86,10 @@ $ ctrlwhy check
   https://github.com/preactjs/preact/pull/1467
 ```
 
-`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists every npm package your project removed and later put back. In 320 popular JavaScript projects,
+`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists npm packages your project removed and later put back.
+The `ctrlwhy packages` command also reads Rust crate names declared in the ordinary, workspace and target-specific dependency tables of `Cargo.toml`; use `ctrlwhy packages Cargo.toml` to limit it to that file. Whole dependency maps written as inline tables are skipped.
+
+In 320 popular JavaScript projects,
 [1 in 11 removed packages came back](https://ctrlwhy.web.app/came-back).
 
 Nothing to install for a public repo: type its name at [ctrlwhy.web.app/came-back](https://ctrlwhy.web.app/came-back).
