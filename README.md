@@ -87,7 +87,9 @@ $ ctrlwhy check
 ```
 
 `npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists every npm package your project removed and later put back.
-The next version does the same for Rust crates in a `Cargo.toml`. In 320 popular JavaScript projects,
+The next version also reads Rust crates in `Cargo.toml` and named Python packages in `requirements.txt`.
+It compares Python names across changes to versions, extras and spelling, without following includes or installing packages.
+In 320 popular JavaScript projects,
 [1 in 11 removed packages came back](https://ctrlwhy.web.app/came-back).
 
 Nothing to install for a public repo: type its name at [ctrlwhy.web.app/came-back](https://ctrlwhy.web.app/came-back).

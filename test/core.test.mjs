@@ -434,6 +434,40 @@ describe("learning from agent sessions", () => {
     assert.match(removes[0].message, /^Removes polyfill, which was removed before \("remove unused polyfill"\) and put back after 6 days by "Restore the polyfill"\. Why it came back: "We need it because Safari 14/);
   });
 
+  it("tracks named requirements across commits without mixing moves, version changes or npm names", async () => {
+    const repo = makeRepo();
+    const file = "api/requirements.txt";
+    const ignored = [
+      "# note", "-r other.txt", "./vendor", "local-1.0.tar.gz", "local-1.0.tgz",
+      "local-1.0.tlz", "local-1.0.tar.lz", "local-1.0.tar.lzma",
+      "https://example.org/file.zip", "git+https://example.org/tool", "--index-url https://example.org",
+    ];
+    repo.write(file, [
+      "\uFEFFRequests[security]>=2.0 ; python_version >= '3.10'", "my_lib", "same", "moved",
+      "Kept.Pkg==1", "my-lib.tar.utils==1", "addon @ https://example.org/addon.whl", ...ignored,
+    ].join("\r\n"));
+    repo.commit("Add Python dependencies");
+    repo.write(file, "  # note ending in a backslash \\\nkept-pkg[extra]~=2.0  # upgrade\nmy-lib.tar.utils\n");
+    repo.write("worker/requirements.txt", "Moved==1.0\n");
+    repo.write("package.json", '{"dependencies":{"same":"1.0.0"}}');
+    const drop = repo.commit("Drop unused packages and move one to the worker");
+    repo.write(file, [
+      "requests", "my.lib!=2", "same", "moved", "KEPT__PKG", "addon==2 \\",
+      "  --hash=sha256:abc", "my-lib.tar.utils==2", ...ignored,
+    ].join("\n"));
+    const back = repo.commit("Restore packages needed by the API");
+
+    const stories = await A.comebacks(repo.dir);
+    assert.deepEqual(stories.map(c => c.name).sort(), ["addon", "my-lib", "requests", "same"]);
+    for (const story of stories) {
+      assert.equal(story.file, file);
+      assert.deepEqual(story.steps.map(s => s.sha), [drop, back]);
+    }
+    const cli = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, "dist", "cli.js"),
+      "packages", file, "--json"], { cwd: repo.dir, encoding: "utf8" }));
+    assert.deepEqual(cli.map(c => c.name).sort(), ["addon", "my-lib", "requests", "same"]);
+  });
+
   it("tracks Cargo dependencies through real commits and ignores other manifest keys", async () => {
     const repo = makeRepo();
     const cargo = (extra, misc = "") => repo.write("Cargo.toml", [
