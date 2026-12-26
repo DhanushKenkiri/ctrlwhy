@@ -911,6 +911,21 @@ describe("learning from agent sessions", () => {
     assert.equal(A.reasons([{ text: "Pool the connections\n\n* Do not raise the limit above 20.\n", source: "pr", ref: "pr#1" }]).constraints.length, 1);
   });
 
+  it("does not take the titles of squashed commits for rejected options", () => {
+    const read = (text, source = "commit") => A.reasons([{ text, source, ref: "x", author: "A", at: "2026-01-01" }]);
+    const texts = (list) => list.map((q) => q.text);
+    // From pmndrs/zustand and encode/httpx, shortened.
+    const r = read([
+      "Improve the build", "", "* copy instead of rename", "", "* Use membership test instead of equality to avoid ordering problems", "",
+      "We tried rollup first, but it was rejected because it drops the types.", "", "* fix lint", "", "Co-authored-by: B <b@example.com>",
+    ].join("\n"));
+    assert.deepEqual(texts(r.rejected), ["We tried rollup first, but it was rejected because it drops the types."]);
+    assert.deepEqual(texts(r.why), ["Use membership test instead of equality to avoid ordering problems"]);
+    // A list that someone typed, or the text of a pull request, still counts.
+    assert.equal(read("Pool the connections\n\nTwo things to know.\n\n* We keep one pool instead of one per worker.\n").rejected.length, 1);
+    assert.equal(read("Pool the connections\n\n* We keep one pool instead of one per worker.\n", "pr").rejected.length, 1);
+  });
+
   it("does not take words that a sentence only quotes for an instruction", () => {
     const asks = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]).constraints.length;
     for (const s of [

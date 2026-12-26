@@ -19,6 +19,8 @@
 - **Fewer false warnings.** GitHub lists the titles of the commits it squashed in the message of a merged pull request.
   "Don't load default CAs yet" was shown as something later changes must respect. In 18 popular projects, 96 of 307 such
   instructions were wrong; they are gone. Words that a sentence only quotes, like the name of a test, no longer count either.
+- **Fewer wrong "Rejected" entries.** The same titles ("copy instead of rename") were listed as options someone turned down.
+  In 8 popular projects that was 100 of 319 entries. Five of them give a reason and are now shown as one; the rest are gone.
 - When you run Ctrl+Why from a clone in a folder of another name, connecting Claude Code twice no longer adds its hooks
   twice, and `disconnect` removes them.
 

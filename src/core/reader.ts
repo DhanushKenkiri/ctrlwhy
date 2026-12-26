@@ -214,7 +214,8 @@ export function reasons(texts: Text[]): Reasons {
         if (WHY.test(s) && !REJECTED.test(s)) { seen.add(s.toLowerCase()); r.why.push(quote(t, around(s, WHY))); }
         continue;
       }
-      // The titles of squashed commits say what was done ("Don't load default CAs yet"), not what later changes must do.
+      // The titles of squashed commits say what was done ("Don't load default CAs yet", "Copy instead of rename"): they ask
+      // nothing of later changes and, like the title of the whole change, reject nothing.
       const own = unquoted(s);
       const asks = !(p.squashed && t.source === "commit");
       let kind: "why" | "rejected" | "constraints" | null = null;
@@ -223,7 +224,7 @@ export function reasons(texts: Text[]): Reasons {
       else if (p.heading && SECTION_WHY.test(p.heading)) { kind = "why"; r.sectioned = true; }
       else if (p.heading && SECTION_CONSTRAINT.test(p.heading) && asks && CONSTRAINT.test(s)) { kind = "constraints"; cue = CONSTRAINT; }
       else if (asks && ASKS_AT_START.test(own)) { kind = "constraints"; cue = CONSTRAINT; }
-      else if (REJECTED.test(s)) { kind = "rejected"; cue = REJECTED; }
+      else if (REJECTED.test(s) && asks) { kind = "rejected"; cue = REJECTED; }
       else if (WHY.test(s)) kind = "why";
       else if (asks && ASKS.test(own) && !/^(?:make|add|update|use|fix|remove)(?:e?[sd])?\b/i.test(s)) { kind = "constraints"; cue = ASKS; }
       if (!r.stance) {
