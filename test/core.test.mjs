@@ -926,6 +926,18 @@ describe("learning from agent sessions", () => {
     assert.equal(read("Pool the connections\n\n* We keep one pool instead of one per worker.\n", "pr").rejected.length, 1);
   });
 
+  it("does not take a thank-you for a reason", () => {
+    const why = (text) => A.reasons([{ text, source: "review", ref: "pr#1" }]).why.length;
+    for (const s of [
+      "Thanks to @Sec-ant, this should be good to go. (waiting for a confirmation with middleware.)", "Thanks to @samavati for the suggestion.",
+      "Thanks to Yang Yang for reporting this to me via email.", "Thanks to everyone who looked at this one.",
+    ]) assert.equal(why(s), 0, s);
+    for (const s of [
+      "Startup is twice as fast thanks to the shared pool.", "Thanks to the new parser we can drop the second pass.",
+      "Thanks to @ann we found it: the socket was closed twice because the retry ran first.",
+    ]) assert.equal(why(s), 1, s);
+  });
+
   it("does not take words that a sentence only quotes for an instruction", () => {
     const asks = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]).constraints.length;
     for (const s of [
