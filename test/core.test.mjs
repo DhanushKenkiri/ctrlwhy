@@ -938,6 +938,36 @@ describe("learning from agent sessions", () => {
     ]) assert.equal(why(s), 1, s);
   });
 
+  it("reads what goes wrong without the change, and what went wrong before it", () => {
+    const read = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]);
+    // From jquery, flask, requests, click, preact, svelte, ripgrep, angular and babel, some shortened.
+    for (const s of [
+      "Without this change animating properties from jQuery.cssNumber on non-elements throws an error.", "Without it, features like stream cannot work with authentication.",
+      "Without adding this header, Flask won't properly detect when it is being served over HTTPS.", "Without this change, importing click dies with a KeyError.",
+      "Not including the backend argument can lead to an AttributeError.", "Failing to reset this hook could cause later state updates to be lost.",
+      "If this is not done, Preact will be left with a non-empty queue.", "If we don't do that the render effect that is now dirty will not run.",
+      "The old task was the only one that rebuilt the sources; without it, the files can be written in place.",
+      "Before this change after request functions were not correctly invoked for error handlers.", "Previously, any children nested inside a foreign component were ignored.",
+      "Prior to this commit, the effect node wasn't destroyed.",
+    ]) assert.deepEqual(read(s).why.map((q) => q.text), [s], s);
+    for (const s of [
+      "Without the fix, the three flex scenarios fail in both engines.", "Without the `lib/` change, both new tests fail on Windows.", "Without it the behavior stays as before.",
+      "Without using any new JavaScript features in the parser.", "Without changing the public API, this adds a cache to the parser.", "Not porting complex generic command tests to the new runner.", "If you do not want a badge right now, no worries, close the PR.",
+      "Even without it, I still think the first one is the most readable.", "Previously, sorting worked by sorting the parents and then the children.",
+      "Previously we checked that the request being sent was an instance of a class.", "Previously, it showed something like this and did not stop:",
+    ]) assert.deepEqual(read(s).why, [], s);
+    // An instruction stays one.
+    assert.equal(read("Without a token, please never call the billing API from here.").constraints.length, 1);
+    assert.equal(read("Without a config file, the paths must be absolute.").constraints.length, 1);
+  });
+
+  it("does not cut a sentence at e.g. or i.e.", () => {
+    const why = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]).why.map((q) => q.text);
+    const s = "Joining them with a space was causing certain styles (e.g. `NumbersOnly`) to lose a column.";
+    assert.deepEqual(why(s), [s]);
+    assert.deepEqual(why(`The host is kept, i.e. "localhost", because the proxy needs it. It ran fine.`), ['The host is kept, i.e. "localhost", because the proxy needs it.']);
+  });
+
   it("does not take words that a sentence only quotes for an instruction", () => {
     const asks = (text) => A.reasons([{ text: `Title of the change\n\n${text}`, source: "commit", ref: "x" }]).constraints.length;
     for (const s of [

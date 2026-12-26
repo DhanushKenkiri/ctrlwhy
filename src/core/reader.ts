@@ -36,9 +36,17 @@ const WHY_EN = new RegExp(String.raw`\b(?:because|since (?:we|the|it|this|our|th
   String.raw`which would(?: have)?|, which (?:\w+ed|\w+s) |would (?:have )?(?:let|made|meant|broken|caused|lost|left|leaked|failed)|so (?:that|nothing|no one|nobody|it|they|the|a|we|you|each|every)|that way|this way|` +
   // "Faster thanks to the new cache" is a reason; "Thanks to @ann for the report" thanks someone.
   String.raw`the point (?:is|was)|because of|thanks to(?!\W+(?:@|https?:|(?:every\w*|all|you|both)\b|[^.,;]{1,50} for (?:the|this|that|his|her|their|your|\w+ing|suggest\w*|help)\b))|in case|for (?:the|a) (?:reason|sake)|` +
-  String.raw`to (?:protect|save|cut|let|give|guarantee|catch|detect|survive|recover|stay|remain)|without (?:this|it|that),)\b|` +
+  String.raw`to (?:protect|save|cut|let|give|guarantee|catch|detect|survive|recover|stay|remain))\b|(?<!\b(?:even|or,?|with and) )\bwithout (?:this|it|that|them|these|which), |` +
   // "Since error responses are falsy, a hook returning one was ignored" is a reason; "Since v2.0, ..." and "Since last week, ..." are dates.
-  String.raw`^since (?!v?\d|v(?:ersion)?\b|release\b|then\b|last\b|yesterday\b|january\b|february\b|march\b|april\b|may\b|june\b|july\b|august\b|september\b|october\b|november\b|december\b)[^.]{8,}?, \w`, "i");
+  String.raw`^since (?!v?\d|v(?:ersion)?\b|release\b|then\b|last\b|yesterday\b|january\b|february\b|march\b|april\b|may\b|june\b|july\b|august\b|september\b|october\b|november\b|december\b)[^.]{8,}?, \w|` +
+  // What happens when the change is not there: "Without the header, Flask fails to detect HTTPS", "Not resetting it leaks a timer".
+  // "Without the fix, both new tests fail" says how it was checked, "without using eval" how it was made, and
+  // "Without a token, never call the API" asks for something.
+  String.raw`^(?!.*(?::$|\b(?:tests?|cases?|scenarios?|specs?) (?:\w+ ){0,2}(?:fails?|pass(?:es)?|reproduce|recreate)\b|\bas before\b|\bmust\b|, (?:please )?(?:do not|don'?t|never|always|only)\b))(?:without (?!(?:using|any)\b|\w+ing\b(?!.*, .*\b(?:won't|would(?:n't)?|can(?:'t|not)|fails?|breaks?|throws?|crash(?:es)?|leaks?)\b))|` +
+  String.raw`if we (?:do not|don'?t|did not|didn'?t)(?:,| do (?:this|that|it|so)\b)|if (?:this|that) (?:is not|isn'?t|was not|wasn'?t) done\b|` +
+  String.raw`(?:not \w+ing|failing to|failure to|omitting|forgetting) .*?\b(?:throws?|fails?|breaks?|crash(?:es)?|leaks?|hangs?|loses?|leaves?|reduces?|(?:can|could|would|will|may|might) (?:\w+ )?(?:lead|cause|result|break|fail|crash|leak|throw|leave|lose)|(?:potentially )?(?:caused|broke|failed|led|left|lost))\b)|` +
+  // What went wrong before it: "Previously the header was dropped". "Previously we ran it by hand" only describes.
+  String.raw`^(?:previously|before (?:this|that)|prior to (?:this|that)|until now)\b(?!.*:$).*\b(?:fail(?:s|ed|ing)?|crash(?:ed|es|ing)?|thr(?:ow|ew|own|owing)|panic(?:s|ked)?|h[au]ng|leak(?:s|ed|ing)?|los[et]|losing|drop(?:ped|ping)|ignor(?:ed?|ing)|wrong(?:ly)?|incorrect(?:ly)?|unnecessar(?:y|ily)|not|\w+n't|cannot|caus(?:es?|ed|ing)|broken?|breaks?|impossible|quadratic|too (?:slow|early|late))\b`, "i");
 
 const REJECTED_EN = new RegExp(String.raw`\b(?:instead of|rather than|(?:we|i) (?:considered|tried|looked at|evaluated|explored|thought about)|` +
   String.raw`abandon(?:ed|ing)?|ruled out|(?:we|i|was|were) rejected (?:this|that|it|the|using|because|in)|rejected (?:this|that|it|because|in favou?r)|` +
@@ -142,7 +150,8 @@ export function pieces(text: string): Piece[] {
     const joined = para.join(" ").trim();
     para = [];
     if (!joined) return;
-    for (const s of joined.split(/(?<=[.!?])\s+(?=["'(\[]?[A-Z0-9`])/)) {
+    // "(e.g. `git rm`)" does not end a sentence.
+    for (const s of joined.split(/(?<=[.!?])(?<!\b(?:[eE]\.g|[iI]\.e|cf|vs)\.)\s+(?=["'(\[]?[A-Z0-9`])/)) {
       const t = s.trim();
       if (t) out.push(squashed ? { text: t, heading, squashed } : { text: t, heading });
     }

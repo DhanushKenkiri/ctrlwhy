@@ -21,6 +21,10 @@
   instructions were wrong; they are gone. Words that a sentence only quotes, like the name of a test, no longer count either.
 - **Fewer wrong "Rejected" entries.** The same titles ("copy instead of rename") were listed as options someone turned down.
   In 8 popular projects that was 100 of 319 entries. Five of them give a reason and are now shown as one; the rest are gone.
+- **More reasons found.** "Without this change, importing click dies with a KeyError", "Not resetting the hook could lose
+  updates" and "Previously, the error was ignored" say why a change was made, and they were passed over. In 24 popular
+  projects that adds 147 reasons, and 82 commits that seemed to have none now have one.
+- A sentence is no longer cut in two at "e.g." or "i.e.".
 - "Thanks to @ann for the report" is no longer shown as the reason for a line. "Faster thanks to the shared pool" still is.
 - When you run Ctrl+Why from a clone in a folder of another name, connecting Claude Code twice no longer adds its hooks
   twice, and `disconnect` removes them.
