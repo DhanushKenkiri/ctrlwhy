@@ -65,6 +65,38 @@ describe("reading reasons from text", () => {
     for (const q of [...r.why, ...r.rejected, ...r.constraints]) assert.ok(text.includes(q.text), `not exact: ${q.text}`);
   });
 
+  it("reads reasons, rejected options and constraints written in Chinese", () => {
+    const text = [
+      "将消息队列切换到 SQS",
+      "",
+      "RabbitMQ 需要手工打补丁的节点，因为队列在三月份挂了两次。",
+      "我们使用内存队列，为了避免每次请求都访问数据库。",
+      "我们改用 Redis 缓存，而不是每次都查询数据库。",
+      "不要添加第二个消费者组，除非先和平台团队沟通。必须保留现有的重试逻辑。",
+      "Fixes #42",
+    ].join("\n");
+    const r = A.reasons([{ source: "commit", ref: "abc", text }]);
+    assert.deepEqual(r.why.map((q) => q.text), [
+      "RabbitMQ 需要手工打补丁的节点，因为队列在三月份挂了两次。",
+      "我们使用内存队列，为了避免每次请求都访问数据库。",
+    ]);
+    assert.deepEqual(r.rejected.map((q) => q.text), [
+      "我们改用 Redis 缓存，而不是每次都查询数据库。",
+    ]);
+    assert.deepEqual(r.constraints.map((q) => q.text), [
+      "不要添加第二个消费者组，除非先和平台团队沟通。",
+      "必须保留现有的重试逻辑。",
+    ]);
+    for (const q of [...r.why, ...r.rejected, ...r.constraints]) assert.ok(text.includes(q.text), `not exact: ${q.text}`);
+  });
+
+  it("does not turn a plain Chinese description into a reason", () => {
+    const r = A.reasons([{ source: "commit", ref: "x", text: "更新缓存配置\n\n缓存在内存中保存，并在部署时清理。" }]);
+    assert.equal(r.why.length, 0);
+    assert.equal(r.rejected.length, 0);
+    assert.equal(r.constraints.length, 0);
+  });
+
   it("quotes French reasons, rejected choices and instructions exactly", () => {
     const why = [
       "Nous gardons la file en mémoire parce que le disque est lent.",

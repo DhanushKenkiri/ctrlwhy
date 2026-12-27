@@ -67,21 +67,27 @@ const REJECTED_ES = /\b(?:en vez de|en lugar de|en favor de|(?:una|la|otra|algun
 
 const CONSTRAINT_ES = /\b(?:no olvides|ten en cuenta|tener en cuenta|ten cuidado|hay que|no se debe|no se deben|se debe|se deben|se requiere|nunca (?:uses|use|llames|llame|ejecutes|ejecute|agregues|agregue|cambies|cambie)|siempre (?:usa|use|mantén|mantener|llama|llame)|solo (?:usa|use|llama|llame|ejecuta)|importante|advertencia|ojo con|prohibido|sin excepción|debe(?:n)? (?:usar|usarse|mantener|mantenerse|llamar|llamarse|ejecutar|ejecutarse))(?![a-záéíóúñü])/i;
 
+// Chinese cues have no \b: Chinese characters are not word characters in JavaScript, so a boundary never
+// matches next to them. They are also phrases rather than single characters that occur in unrelated words.
+const WHY_ZH = /(?:因为|由于|为了避免|以避免|以便)/;
+const REJECTED_ZH = /(?:而不是|改用|换成|替换为|放弃(?:了)?|拒绝(?:了)?|考虑过|备选方案)/;
+const CONSTRAINT_ZH = /(?:不要|请勿|切勿|禁止|必须|务必|不得|确保|注意)/;
+
 // French cues use phrases rather than shared words like "cause" or "client".
 // An elided "que" can use a straight or curly apostrophe.
 const WHY_FR = /\b(?:parce qu(?:e\b|['’])|puisqu(?:e\b|['’])|afin (?:de\b|d['’])|pour (?:éviter|réduire|empêcher|permettre|corriger|garantir)\b|en raison de\b)|à cause de\b/i;
 const REJECTED_FR = /\b(?:au lieu (?:de\b|d['’])|plutôt que\b|nous avons (?:écarté|rejeté|envisagé)(?![a-zà-ÿ]))/i;
 const CONSTRAINT_FR = /\b(?:ne pas|ne jamais|il faut|il ne faut pas|veillez à)\s+/i;
 
-const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_FR.source}`, "i");
-const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_FR.source}`, "i");
-const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_FR.source}`, "i");
+const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_ZH.source}|${WHY_FR.source}`, "i");
+const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_ZH.source}|${REJECTED_FR.source}`, "i");
+const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_ZH.source}|${CONSTRAINT_FR.source}`, "i");
 
 // What a sentence outside a "Notes" or "Caveats" section has to say to count as something asked of later changes. Stricter
 // than CONSTRAINT: "removed an unnecessary require", "is never called" and "deprecated" describe this change or the
 // code, and showing them as instructions would be wrong.
 const VERB = String.raw`(?!\w+(?:s|ed|ing)\b)[a-z][\w-]*`;
-const ASKS_AT_START = new RegExp(`^${CONSTRAINT_FR.source}|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
+const ASKS_AT_START = new RegExp(`^${CONSTRAINT_FR.source}|^${CONSTRAINT_ZH.source}|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
   String.raw`make sure|be (?:very )?careful|beware|watch out|only (?:use|call|run|ever)\b|keep\b.*\b(?:until|unless|even if|in sync)\b|` +
   String.raw`(?:nunca use|(?:no|nunca) (?:agregues|añadas|uses|llames|llame|ejecutes|ejecute|cambies|cambie|modifiques|modifique|borres|borre|elimines|elimine|quites|quite|toques|toque))\b|ten en cuenta\b|no olvides\b|hay que \w+|siempre (?:usa|use|mantén|llama)\b)`, "i");
 const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+${CONSTRAINT_FR.source}|` + String.raw`[;:,\u2013\u2014-]\s+(?:(?:so|and|but|please) )?(?:(?:do not|don'?t|never|always) ${VERB}|make sure\b|be careful\b)|\bplease (?:do not|don'?t|never|always|keep|make sure)\b|` +
@@ -90,7 +96,7 @@ const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+${CONSTRAINT_FR.source}|
   String.raw`\bif (?:you|anyone|someone|we) (?:ever )?(?:change|remove|add|touch|update|edit|rename|move|bump|upgrade|reintroduce|re-?enable)\b|` +
   String.raw`\bbefore (?:changing|removing|adding|touching|updating|upgrading|bumping|reintroducing|re-?enabling)\b|\b(?:watch out|beware|gotcha|caveat)\b|` +
   String.raw`\b(?:nunca use|(?:no|nunca) (?:agregues|añadas|uses|llames|llame|ejecutes|ejecute|cambies|cambie|modifiques|modifique|borres|borre|elimines|elimine|quites|quite|toques|toque))\b|` +
-  String.raw`\bten en cuenta\b|\bno olvides\b|\bhay que \w+\b`, "i");
+  String.raw`\bten en cuenta\b|\bno olvides\b|\bhay que \w+\b|[，；：]\s*${CONSTRAINT_ZH.source}`, "i");
 
 const STANCE: Array<[Decision["stance"], RegExp]> = [
   ["provisional", /\b(?:for now|temporarily|temporary (?:fix|workaround|solution|measure|hack|patch)|stop-?gap|workaround|hacky?|until we|short[- ]term|interim|band-?aid|quick fix)\b/i],
@@ -150,8 +156,8 @@ export function pieces(text: string): Piece[] {
     const joined = para.join(" ").trim();
     para = [];
     if (!joined) return;
-    // "(e.g. `git rm`)" does not end a sentence.
-    for (const s of joined.split(/(?<=[.!?])(?<!\b(?:[eE]\.g|[iI]\.e|cf|vs)\.)\s+(?=["'(\[]?[A-Z0-9`])/)) {
+    // "(e.g. `git rm`)" does not end a sentence. Chinese sentences end with a full-width stop and no space.
+    for (const s of joined.split(/(?<=[.!?])(?<!\b(?:[eE]\.g|[iI]\.e|cf|vs)\.)\s+(?=["'(\[]?[A-Z0-9`])|(?<=[。！？])\s*/)) {
       const t = s.trim();
       if (t) out.push(squashed ? { text: t, heading, squashed } : { text: t, heading });
     }
@@ -178,7 +184,9 @@ function unquoted(s: string): string {
 }
 
 function usable(s: string): boolean {
-  const n = words(s).length;
+  // Count CJK characters as words: Chinese and Japanese sentences have no spaces between words.
+  const cjk = s.match(/[\u3400-\u9fff]/g)?.length ?? 0;
+  const n = cjk + words(s.replace(/[\u3400-\u9fff]/g, " ")).length;
   return n >= 4 && !s.trim().endsWith("?") && !ACK.test(s) && !ONLY_REFS.test(s) && !GIVES_ORDERS.test(s);
 }
 
