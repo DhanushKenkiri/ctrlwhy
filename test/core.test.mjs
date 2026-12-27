@@ -94,6 +94,35 @@ describe("reading reasons from text", () => {
     assert.deepEqual([...result.why, ...result.rejected, ...result.constraints], []);
   });
 
+  it("quotes German reasons, rejected choices and instructions exactly", () => {
+    const why = [
+      "Wir warten auf die Antwort, weil der Server die Verbindung sonst schließt.",
+      "Wir speichern die Position, damit der nächste Lauf dort fortsetzen kann.",
+      "Wir sperren die Datei, um doppelte Einträge zu vermeiden.",
+    ];
+    const rejected = ["Wir verwenden SQLite statt Redis für den lokalen Speicher."];
+    const constraints = ["Nicht den Cache vor dem letzten Schreibvorgang löschen.",
+      "Der Schlüssel gehört zum Index, bitte nicht ohne Migration ändern."];
+    const text = ["Lokalen Speicher anpassen", "", ...why, ...rejected, ...constraints].join("\n");
+    const result = A.reasons([{ source: "commit", ref: "abc", text }]);
+    for (const [kind, expected] of Object.entries({ why, rejected, constraints })) {
+      assert.deepEqual(result[kind].map(q => q.text), expected);
+    }
+  });
+
+  it("ignores German descriptions of state, timing and tools", () => {
+    const text = [
+      "Protokoll aktualisieren",
+      "",
+      "Der Server ist nicht erreichbar.",
+      "Die Prüfung findet täglich um zwölf Uhr statt.",
+      "Wir lesen damit die lokale Datei.",
+      "Nicht alle Dateien sind verfügbar.",
+    ].join("\n");
+    const result = A.reasons([{ source: "commit", ref: "abc", text }]);
+    assert.deepEqual([...result.why, ...result.rejected, ...result.constraints], []);
+  });
+
   it("does not mistake English for Spanish", () => {
     const asks = (text) => A.reasons([{ source: "commit", ref: "x", text: `Title of the change\n\n${text}` }]).constraints.length;
     assert.equal(asks("No use of the old parser is left in the tree."), 0);

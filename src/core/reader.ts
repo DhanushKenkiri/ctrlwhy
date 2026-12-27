@@ -73,18 +73,24 @@ const WHY_FR = /\b(?:parce qu(?:e\b|['’])|puisqu(?:e\b|['’])|afin (?:de\b|d[
 const REJECTED_FR = /\b(?:au lieu (?:de\b|d['’])|plutôt que\b|nous avons (?:écarté|rejeté|envisagé)(?![a-zà-ÿ]))/i;
 const CONSTRAINT_FR = /\b(?:ne pas|ne jamais|il faut|il ne faut pas|veillez à)\s+/i;
 
-const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_FR.source}`, "i");
-const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_FR.source}`, "i");
-const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_FR.source}`, "i");
+// "damit" can mean "with it", and "findet ... statt" just says something takes place.
+// Limit "nicht" to instructions with an infinitive, not descriptions like "nicht erreichbar".
+const WHY_DE = /\bweil\b|(?:^|,\s+)damit\s+|\bum [^.!?]{1,100} zu vermeiden\b/i;
+const REJECTED_DE = /\b(?:an)?statt\s+\S/i;
+const CONSTRAINT_DE = /\b(?:bitte )?nicht (?:[^.!?,;]{1,80} )?(?:ändern|löschen|entfernen|verwenden|aufrufen|speichern|überschreiben|umbenennen)\b/i;
+
+const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_FR.source}|${WHY_DE.source}`, "i");
+const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_FR.source}|${REJECTED_DE.source}`, "i");
+const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}`, "i");
 
 // What a sentence outside a "Notes" or "Caveats" section has to say to count as something asked of later changes. Stricter
 // than CONSTRAINT: "removed an unnecessary require", "is never called" and "deprecated" describe this change or the
 // code, and showing them as instructions would be wrong.
 const VERB = String.raw`(?!\w+(?:s|ed|ing)\b)[a-z][\w-]*`;
-const ASKS_AT_START = new RegExp(`^${CONSTRAINT_FR.source}|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
+const ASKS_AT_START = new RegExp(`^(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source})|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
   String.raw`make sure|be (?:very )?careful|beware|watch out|only (?:use|call|run|ever)\b|keep\b.*\b(?:until|unless|even if|in sync)\b|` +
   String.raw`(?:nunca use|(?:no|nunca) (?:agregues|añadas|uses|llames|llame|ejecutes|ejecute|cambies|cambie|modifiques|modifique|borres|borre|elimines|elimine|quites|quite|toques|toque))\b|ten en cuenta\b|no olvides\b|hay que \w+|siempre (?:usa|use|mantén|llama)\b)`, "i");
-const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+${CONSTRAINT_FR.source}|` + String.raw`[;:,\u2013\u2014-]\s+(?:(?:so|and|but|please) )?(?:(?:do not|don'?t|never|always) ${VERB}|make sure\b|be careful\b)|\bplease (?:do not|don'?t|never|always|keep|make sure)\b|` +
+const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source})|` + String.raw`[;:,\u2013\u2014-]\s+(?:(?:so|and|but|please) )?(?:(?:do not|don'?t|never|always) ${VERB}|make sure\b|be careful\b)|\bplease (?:do not|don'?t|never|always|keep|make sure)\b|` +
   String.raw`\bmust(?: not| never| always)? (?!have\b|had\b)\w+|\bmustn'?t\b|\b(?:should (?:not|never|always)|shouldn'?t) (?!have\b|be (?:a |an |any )?(?:problem|issue|needed|necessary|possible))\w+|` +
   String.raw`\b(?:you|callers?|consumers?|developers?|maintainers?|contributors?|anyone|everyone|(?:future|later|new|any|all|every) [\w-]+)\b[^.]{0,40}\b(?:should|needs? to|ha(?:s|ve) to)\b|` +
   String.raw`\bif (?:you|anyone|someone|we) (?:ever )?(?:change|remove|add|touch|update|edit|rename|move|bump|upgrade|reintroduce|re-?enable)\b|` +
