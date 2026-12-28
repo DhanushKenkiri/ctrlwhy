@@ -5,10 +5,10 @@ import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
 import { toPosix } from "../core/util";
 import { buildFor } from "./direct";
-import type { App, Call, Recording } from "./format";
+import type { App, Call, Json, Recording } from "./format";
 import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
-import { madeUp } from "./same";
+import { durations, faceless, madeUp } from "./same";
 import { play, start, Tail, type Note } from "./run";
 import { build } from "./workshop";
 import { FOLDER, loadApp, loadTests, save, saveTest, type Test } from "./store";
@@ -46,7 +46,9 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   // A connection that also asks things while no request is open, and never anything for sure on behalf of one, belongs to a
   // job in the background. What it asked during a request has nothing to do with it.
   const lines = new Map<number, { ours?: boolean; alone?: boolean }>(), lost = new Map<Call, number>();
+  const or = new Map<Call, number>();
   const place = (n: Extract<Note, { t: "call" }>): void => {
+    if (n.or) or.set(n.call, n.or);
     if (!n.line) return;
     const l = lines.get(n.line) || {};
     if (!n.lost) l.ours = true; else if (n.n) lost.set(n.call, n.line); else if (!setsUp(n.call)) l.alone = true;
@@ -130,38 +132,74 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   const tests = save(dir, app, once(boot), kept, from);
   fs.writeFileSync(path.join(dir, "README.md"), README, "utf8");
   o.onChecking?.(tests.length);
-  const checked = await settle(o.cwd, dir, app, tests);
+  const maybe = new Map<Call, Recording>();
+  for (const [c, n] of or) { const r = list.find((x) => x.n === n)?.r; if (r) maybe.set(c, r); }
+  const checked = await settle(o.cwd, dir, app, tests, maybe);
   return { ...base, tests, results: checked.results, failed: checked.failed };
 }
 
 /**
  * Replays the recording on the very same code. Whatever differs now differs by itself: a short id the app makes up, or
  * "answered in 12 ms". The first is written down as made up, the second is left out of later comparisons. A request that
- * can't be repeated says so instead of failing later.
+ * can't be repeated says so instead of failing later. `maybe`: calls that seem to come from an earlier request, and the one that
+ * was open at that moment.
  */
-export async function settle(cwd: string, dir: string, app: App, tests: Test[]): Promise<{ results: Map<number, Result>; failed?: { why: string; output: string } }> {
+export async function settle(cwd: string, dir: string, app: App, tests: Test[], maybe = new Map<Call, Recording>()): Promise<{ results: Map<number, Result>; failed?: { why: string; output: string } }> {
   // Built again, because a build makes things up as well, such as the build id in every page of a Next.js app.
   if (app.build) {
     const b = await build(app.build, cwd);
     if (b.code) return { results: new Map(), failed: { why: `The build failed: ${app.build}`, output: b.output } };
   }
+  const LAST = 8, turns = new Map<number, number>();
+  for (const t of tests) {
+    const long = t.r.varies || t.r.skip ? [] : durations(t.r);
+    if (long.length) { t.r.varies = long; saveTest(dir, t); }
+  }
   for (let round = 0; ; round++) {
     const p = await play(cwd, dir, app);
     if (!p.ok && !p.results.size) return { results: p.results, failed: { why: p.why!, output: p.output } };
-    let again = false;
+    // What goes wrong after a request that is still being learned may only follow from that one, such as a session that
+    // wasn't recognised. So it gets another chance, and nothing is learned from what comes after a request that failed.
+    let again = false, broken = false;
+    // One of those was asked by the request that was open. Then this driver mixes them up, and the others belong there as well.
+    // One that its own request no longer asks is only moved itself: the rest may be right.
+    const face = (v: Json | undefined): string => JSON.stringify(faceless(v)), move = new Set<Call>();
+    if (round < LAST) for (const t of tests) {
+      const seen = t.r.skip ? undefined : p.results.get(t.n)?.seen;
+      if (!seen) continue;
+      for (const a of [...seen.unknown, ...seen.changed.map((c) => c.now), ...seen.extra]) {
+        const hit = [...maybe].some(([c, r]) => r === t.r && c.to === a.to && face(c.ask) === face(a.ask) && (a.with === undefined || face(c.with) === face(a.with)));
+        if (hit) for (const c of maybe.keys()) if (c.to === a.to) move.add(c);
+      }
+      for (const m of seen.missing) for (const c of maybe.keys()) if (t.r.calls.includes(c) && c.to === m.to && c.ask === m.ask && JSON.stringify(c.with) === JSON.stringify(m.with)) move.add(c);
+    }
+    if (move.size) {
+      for (const c of move) {
+        for (const t of tests) t.r.calls = t.r.calls.filter((x) => x !== c);
+        const r = maybe.get(c)!;
+        if (tests.some((t) => t.r === r)) r.calls.push(c);
+        maybe.delete(c);
+      }
+      for (const t of tests) saveTest(dir, t);
+      continue;
+    }
     for (const t of tests) {
       const res = p.results.get(t.n);
       const r = t.r;
       if (r.skip) continue;
       const before = JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]);
-      if (!res || !res.answer) r.skip = res?.error || (res ? "It was not answered." : p.why) || "It was not answered.";
-      else if (res.seen.unknown.length) r.skip = `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`;
-      else if (res.differs.some((d) => d.at === "status")) r.skip = `It answered ${res.answer.status} instead of ${r.response.status} when replayed.${res.trouble ? ` ${res.trouble.message}` : ""}`;
-      else if (res.differs.length || res.seen.changed.length || (round < 3 && res.seen.missing.length)) {
+      const why = !res || !res.answer ? res?.error || (res ? "It was not answered." : p.why) || "It was not answered."
+        : res.seen.unknown.length ? `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`
+        : res.differs.some((d) => d.at === "status") ? `It answered ${res.answer.status} instead of ${r.response.status} when replayed.${res.trouble ? ` ${res.trouble.message}` : ""}` : "";
+      const turn = turns.get(t.n) || 0;
+      if (why || !res) { if (!again || round >= LAST) r.skip = why; broken = true; }
+      else if (broken && round < LAST) continue;
+      else if (res.differs.length || res.seen.changed.length || (turn < 3 && res.seen.missing.length)) {
+        turns.set(t.n, turn + 1);
         const made = new Set(r.made);
-        if (round === 0) for (const d of [...res.differs, ...res.seen.changed.flatMap((c) => c.differs)]) if (typeof d.was === "string" && typeof d.now === "string") for (const m of madeUp(d.was, d.now)) made.add(m);
+        if (turn === 0) for (const d of [...res.differs, ...res.seen.changed.flatMap((c) => c.differs)]) if (typeof d.was === "string" && typeof d.now === "string") for (const m of madeUp(d.was, d.now)) made.add(m);
         if (made.size > (r.made?.length || 0)) r.made = [...made];
-        else if (round < 3) {
+        else if (turn < 3) {
           if (res.differs.length) r.varies = [...new Set([...(r.varies || []), ...res.differs.map((d) => d.at)])];
           for (const c of res.seen.changed) { const call = r.calls[c.at!]; call.varies = [...new Set([...(call.varies || []), ...c.differs.map((d) => d.at)])]; }
           // A connection that was opened during this request sets itself up in its calls. It won't happen every time.
@@ -170,7 +208,7 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[]):
       }
       if (JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]) !== before) { saveTest(dir, t); again = true; }
     }
-    if (!again || round >= 3) return { results: p.results };
+    if (!again || round >= LAST) return { results: p.results };
   }
 }
 

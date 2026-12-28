@@ -57,7 +57,7 @@ function quote(t: Told, c: Paint): string[] {
 /** What this change, and no earlier one, made different: "it is 54.56 again". `field` is what was asked about, if anything. */
 function again(x: Cause, field?: { name: string; before: unknown }): string {
   const short = (v: unknown): boolean => show(v).length < 60;
-  if (field) return field.before === undefined ? `there is no ${field.name} again` : short(field.before) ? `it is ${show(field.before)} again` : "the old answer is back";
+  if (field) return field.before === undefined ? `the answer has no ${field.name} again` : short(field.before) ? `it is ${show(field.before)} again` : "the old answer is back";
   const n = x.tests[0], now = x.results.get(n)?.differs || [], old = x.earlier?.get(n)?.differs || [];
   const d = now.find((y) => !old.some((z) => z.at === y.at && JSON.stringify(z.now) === JSON.stringify(y.now)));
   if (!d) return now.length ? "the old answer is back" : "it does what it did before";

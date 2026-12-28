@@ -70,6 +70,9 @@ function asking(): Ctx | undefined {
   return active.size === 1 ? active.values().next().value : c;
 }
 
+/** The same for what runs inside the app and has no queue: work that goes on after the answer still belongs to its own request. */
+const calling = (): Ctx | undefined => flights.getStore() || asking();
+
 function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean, args: unknown[]): boolean {
   const [event, req, res] = args as [string, nodeHttp.IncomingMessage & { [RAW]?: true }, nodeHttp.ServerResponse];
   if (event === "listening") { listening(this); return original.apply(this, args); }
@@ -186,8 +189,9 @@ function fast(sock: net.Socket): Fast | null {
   return { cb, buffer: () => (make && typeof o[make] === "function" ? (o[make] as () => Uint8Array)() : o[buffer!] as Uint8Array) };
 }
 
-/** Who asked. `lost`: nobody we know of, so it goes to the one request that is open, if there is one. */
-interface Heard { ctx?: Ctx; lost?: boolean }
+/** Who asked. `lost`: nobody we know of, so it goes to the one request that is open, if there is one. `or`: it looks like work
+ *  that an answered request goes on with, but a driver that is still at its last one would look the same: then it was this one. */
+interface Heard { ctx?: Ctx; lost?: boolean; or?: number }
 const TAP = Symbol("ctrlwhy.tap");
 let lines = 0;
 interface Tap { id: number; host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
@@ -197,7 +201,7 @@ function attach(sock: Tapped, tap: Tap): void {
   sock[TAP] = tap;
   const secure = Boolean(sock.encrypted);
   const heard = {
-    call: (ctx: Context, call: Call) => { const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined }); },
+    call: (ctx: Context, call: Call) => { const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined, or: c?.or }); },
     hello: (info: Json) => say({ t: "hello", host: tap.host, is: tap.wire!.name, info }),
     cannot: (what: string) => say({ t: "cannot", what }),
   };
@@ -212,7 +216,7 @@ function attach(sock: Tapped, tap: Tap): void {
   const hear = (side: 0 | 1, b: Buffer): void => {
     if (tap.off || sock[TAP] !== tap || !b.length) return;
     try {
-      const store = flights.getStore(), ctx: Heard = { ctx: asking(), lost: !store || store.done };
+      const store = flights.getStore(), open = asking(), ctx: Heard = { ctx: calling(), lost: !store || store.done, or: store?.done && store !== open ? open?.n : undefined };
       if (!tap.listener) {
         tap.early.push([side, Buffer.from(b), ctx]);
         const port = Number(tap.host.split(":").pop());
@@ -244,10 +248,10 @@ function attach(sock: Tapped, tap: Tap): void {
 }
 
 function listenIn(): void {
-  const heard = (call: Call, who: unknown = asking()): void => { say({ t: "call", n: (who as Ctx | undefined)?.n || 0, call }); };
+  const heard = (call: Call, who: unknown = calling()): void => { say({ t: "call", n: (who as Ctx | undefined)?.n || 0, call }); };
   watchNames({ heard, who: asking });
-  watchPrisma({ heard, who: asking });
-  watchSqlite({ heard, who: asking });
+  watchPrisma({ heard, who: calling });
+  watchSqlite({ heard, who: calling });
   const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
   net.Server.prototype.listen = function (this: net.Server, ...a: unknown[]) { return notTheApp(() => listen.apply(this, a)); } as typeof net.Server.prototype.listen;
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
@@ -411,7 +415,7 @@ let tests: Array<{ n: number; r: Recording }> = [];
 let boot: Finder;
 let current: Ctx | null = null;
 let answered: ((a: Answer) => void) | null = null;
-const open = new Map<number, { port: number; secure: boolean }>();
+const open = new Map<number, { port: number; secure: boolean; server: nodeHttp.Server }>();
 let started = false;
 
 const finderOf = (ctx: Context): Finder => { const c = ctx as Ctx | undefined; return (c && c !== current && current ? current : c || current)?.finder || boot; };
@@ -428,7 +432,7 @@ function listening(server: nodeHttp.Server): void {
   const asked = (server as unknown as { [ASKED]?: number })[ASKED] || a.port;
   say({ t: "listening", port: asked });
   if (mode !== "replay") return;
-  open.set(asked, { port: a.port, secure: server instanceof https.Server });
+  open.set(asked, { port: a.port, secure: server instanceof https.Server, server });
   const want = new Set(tests.map((t) => t.r.port).filter((p) => p !== undefined));
   const go = (after: number): void => { setTimeout(() => { if (!started) { started = true; void drive(); } }, after); };
   // It may use another port today than it did then, so a port that never opens is not waited for.
@@ -454,10 +458,23 @@ function countWorkers(): void {
   ChildProcess.prototype.spawn = function (this: { pid?: number }, ...a: unknown[]) { const r = spawn.apply(this as never, a); if (this.pid) workers.push(this.pid); return r; };
 }
 
+let last = 0, over = false;
+const isOpen = (): boolean => [...open.values()].some((d) => d.server.listening);
+
 async function drive(): Promise<void> {
   const pairs = new Pairs();
-  for (const { n, r } of tests) say(await one(n, r, pairs));
-  say({ t: "end", boot: boot.seen });
+  let shut = false;
+  for (const { n, r } of tests) {
+    const res = await one(n, r, pairs);
+    // An app that shuts itself down after an error takes all later requests with it. They get a fresh start without that one.
+    if (last && /ECONNREFUSED/.test(res.error || "")) { shut = true; break; }
+    say(res);
+    last = n;
+    for (let i = 0; res.error && i < 10 && isOpen(); i++) await wait(10);
+    if (!isOpen() && n !== tests[tests.length - 1].n) { shut = true; break; }
+  }
+  over = true;
+  say(shut ? { t: "shut", n: last } : { t: "end", boot: boot.seen });
   // Nothing after this matters, and leaving is quicker than being stopped from outside.
   for (const pid of workers) { try { process.kill(pid, "SIGKILL"); } catch { /* it had left */ } }
   setTimeout(() => (process as unknown as { reallyExit(n: number): void }).reallyExit(0), 5);
@@ -496,8 +513,11 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
       q.on("close", () => setTimeout(() => { clearTimeout(timer); no(new Error(`The app's web server turned the request away${code ? ` with ${code}` : ""}`)); }, 50));
       q.end(body);
     });
-    // What the app does after answering belongs to the request too.
-    for (let i = 0; i < 40 && finder.left(); i++) await wait(i < 5 ? 1 : 5);
+    // What the app does after answering belongs to the request too. As long as it goes on asking, it isn't done.
+    for (let i = 0, still = 0, asked = finder.seen.calls; still < 40 && i < 400 && finder.left(); i++) {
+      await wait(still < 5 ? 1 : 5);
+      if (finder.seen.calls === asked) still++; else { still = 0; asked = finder.seen.calls; }
+    }
   } catch (e) { error = (e as Error).message; }
   answered = null;
   clock = realNow() + current.shift;
@@ -554,6 +574,6 @@ if (mode === "record" && out) {
   watchKeys();
   countWorkers();
   overhear();
-  process.on("exit", () => { if (current) say({ t: "died", n: current.n, unknown: current.finder!.seen.unknown }); });
+  process.on("exit", () => { if (current) say({ t: "died", n: current.n, unknown: current.finder!.seen.unknown }); else if (last && !over) say({ t: "shut", n: last }); });
   syncBuiltinESMExports();
 }

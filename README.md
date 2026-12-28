@@ -80,7 +80,7 @@ POST /v1/auth/register changed in 412f3fe Correct typo
   - isEmailVarified: {
   + isEmailVerified: {
 
-31 commits searched in 12 runs, 7.8 s.
+31 commits searched in 14 runs, 10.1 s.
 ```
 
 (Shortened. `<` means that it was like that before this commit too, but older ones don't start with the packages installed now.)
@@ -95,7 +95,7 @@ v3.2.7, switched off both databases, and ran `ctrlwhy test` on v3.2.9:
     TypeError: Cannot read properties of undefined (reading 'banned')
       at bannedDomain  server/handlers/validators.handler.js:529
 
-15 requests: 12 the same, 3 changed   2.3 s, no database
+15 requests: 12 the same, 3 changed   2.4 s, no database
 
 POST /api/v2/links and 2 more changed in ee50220 better check if domain or link should be grabbed from cache
 
@@ -109,10 +109,14 @@ POST /api/v2/links and 2 more changed in ee50220 better check if domain or link 
 
   ✓ With only these changes undone, it is 201 again. Checked by running it.
 
-9 commits searched in 8 runs, 11.7 s. Your folder was not touched.
+9 commits searched in 10 runs, 15.4 s. Your folder was not touched.
 ```
 
 (Shortened to fit.) On v3.2.10 the same 15 requests pass.
+
+[NodeBB](https://github.com/NodeBB/NodeBB) is a forum that keeps everything in Postgres, sessions and page counts too. We signed in,
+wrote topics, replied, tagged, pinned and searched: 16 requests, about 1,400 database calls. With Postgres switched off, all 16
+give the same answers in under 4 seconds. The one thing it leaves out is how long the search took, and it says so.
 
 ## What makes this work
 
@@ -126,7 +130,7 @@ or looks up the wrong customer, the test fails.
 **It turns the clock back**, so a login token recorded in March still works in June.
 
 **It proves it.** The commit and the line are not guessed from the diff. It ran your app without that line, and the old
-answer came back.
+answer came back. Then it did both again, to be sure that it wasn't chance.
 
 ## What it works with
 

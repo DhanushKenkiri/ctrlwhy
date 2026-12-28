@@ -1,6 +1,6 @@
 // `ctrlwhy test`: does the app still answer the way it did?
 import type { App, Json } from "./format";
-import { writes, type Asked, type Seen } from "./find";
+import { keeps, writes, type Asked, type Seen } from "./find";
 import type { Result } from "./hook";
 import type { Test } from "./store";
 import type { Trouble } from "./trouble";
@@ -15,7 +15,7 @@ export function verdict(res: Result | undefined, t: Test): Verdict {
   const s = res.seen;
   if (s.unknown.length || (s.beside?.length && !res.trouble && (!res.answer || res.differs.length))) return "asks";
   if (!res.answer || res.differs.length) return "changed";
-  if ([...s.missing, ...s.extra, ...s.changed.map((c) => c.now)].some(writes) || s.changed.some(aboutSomethingElse)) return "changed";
+  if ([...s.missing, ...s.extra.filter((x) => !keeps(x)), ...s.changed.map((c) => c.now)].some(writes) || s.changed.some(aboutSomethingElse)) return "changed";
   return s.missing.length || s.extra.length || s.changed.length ? "reads" : "same";
 }
 
@@ -77,15 +77,18 @@ export function explain(res: Result, max = 6): string[] {
     // Another status is another answer altogether. Listing every field that is gone would only hide it.
     out.push(`${show(status.was)}  →  ${show(status.now)}   ${brief(res.answer?.body)}`.trimEnd(), ...troubleLines(res.trouble));
     const s = res.seen;
-    out.push(...calls(res.trouble ? { ...s, missing: [], extra: [], changed: [], beside: undefined } : s, max));
+    out.push(...few(calls(res.trouble ? { ...s, missing: [], extra: [], changed: [], beside: undefined } : s, 50), 4));
     return out;
   }
   const more = (n: number, what: string): void => { if (n > 0) out.push(`… and ${n} more ${what}`); };
   for (const d of res.differs.slice(0, max)) out.push(`${/^body(?:\.\$text)?$/.test(d.at) ? "the text" : d.at.replace(/^body\.?/, "")}   ${pair(d.was, d.now)}`);
   more(res.differs.length - max, "differences");
-  out.push(...calls(res.seen, max));
+  // The answer is the news. What was asked on the way to it only helps when it is short.
+  out.push(...few(calls(res.seen, 50), res.differs.length ? 4 : max * 2));
   return out;
 }
+
+const few = (l: string[], max: number): string[] => (l.length > max + 1 ? [...l.slice(0, max), `… and ${l.length - max} more in what it asks and saves`] : l);
 
 export function calls(s: Seen, max = 4): string[] {
   const out: string[] = [];
@@ -97,8 +100,9 @@ export function calls(s: Seen, max = 4): string[] {
     else out.push(`was   ${asked(c.was)}`, `now   ${asked(c.now)}`);
   }
   for (const a of s.missing.slice(0, max)) out.push(`no longer ${writes(a) ? "does" : "asks"}   ${asked(a)}`);
+  for (const a of s.extra.filter((x) => x.fresh).slice(0, max)) out.push(`now also does   ${asked(a)}`);
   const extra = new Map<string, number>();
-  for (const a of s.extra) extra.set(asked({ ...a, with: undefined }), (extra.get(asked({ ...a, with: undefined })) || 0) + 1);
+  for (const a of s.extra) if (!a.fresh) extra.set(asked({ ...a, with: undefined }), (extra.get(asked({ ...a, with: undefined })) || 0) + 1);
   for (const [k, n] of [...extra].slice(0, max)) out.push(`${n === 1 ? "once more" : `${n} times more`}   ${k}`);
   return out;
 }

@@ -16,10 +16,11 @@ export type Note =
   | { t: "refused"; host: string; code: string }
   | { t: "cannot"; what: string }
   | { t: "cut"; n: number; request: string }
-  | { t: "call"; n: number; call: Call; line?: number; lost?: boolean }
+  | { t: "call"; n: number; call: Call; line?: number; lost?: boolean; or?: number }
   | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
   | Result
   | { t: "died"; n: number; unknown?: Asked[] }
+  | { t: "shut"; n: number }
   | { t: "end"; boot: { unknown: Asked[] } };
 
 /** hook.js sits next to the file that is running: dist/cli.js, dist/lib.js or the copy inside the VS Code extension. */
@@ -118,6 +119,8 @@ export async function play(cwd: string, dir: string, app: App, o: PlayOptions = 
   for (;;) {
     const p = await playOnce(cwd, dir, app, o, [...fatal.keys()]);
     if (p.died === undefined || fatal.size >= 5) { fatal.forEach((r, n) => p.results.set(n, r)); return p; }
+    const answered = p.results.get(p.died);
+    if (answered) { fatal.set(p.died, answered); continue; }
     const why = trouble(p.output.slice(p.output.length - 6000), fs.realpathSync(cwd));
     const r: Result = { t: "result", n: p.died, answer: null, differs: [], seen: { calls: 0, missing: [], extra: [], changed: [], unknown: p.asked }, ms: 0, error: "The app stopped while it was answering.", trouble: why };
     fatal.set(p.died, r);
@@ -138,13 +141,13 @@ async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leav
   let latest = Date.now();
   const tail = new Tail(out, (n) => {
     latest = Date.now();
-    if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") { died = n.n; asked = n.unknown || []; } else if (n.t === "listening") listening = true;
+    if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") { died = n.n; asked = n.unknown || []; } else if (n.t === "shut") died = n.n; else if (n.t === "listening") listening = true;
   }).start(15);
   const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
   const patience = o.patience ?? 45_000;
   let code: number | null | undefined;
   void run.exited.then((c) => { code = c; });
-  while (!end) {
+  while (!end && died === undefined) {
     await new Promise((ok) => setTimeout(ok, 15));
     if (code !== undefined) { tail.read(); break; }
     if (Date.now() - latest > patience) break;

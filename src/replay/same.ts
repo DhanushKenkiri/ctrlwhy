@@ -56,21 +56,38 @@ export interface Difference { at: string; was: Json | undefined; now: Json | und
 
 /** Which made-up value of the recording stands for which one of this run. */
 export class Pairs {
-  readonly now = new Map<string, string>();
-  readonly was = new Map<string, string>();
+  private now = new Map<string, string>();
+  private was = new Map<string, string>();
+  // The longest first: a signed cookie has the session's id in it, and has to be found before that is taken out.
+  private sorted: { now?: Array<[string, string]>; was?: Array<[string, string]> } = {};
 
   add(was: string, now: string): boolean {
     const a = this.now.get(was), b = this.was.get(now);
     if (a !== undefined || b !== undefined) return a === now && b === was;
     this.now.set(was, now);
     this.was.set(now, was);
+    this.sorted = {};
     return true;
   }
 
+  of(was: string): string | undefined { return this.now.get(was); }
+
+  /** Runs `f`. The pairs it found only stay when it returns true. */
+  trying(f: () => boolean): boolean {
+    const { now, was, sorted } = this;
+    this.now = new Map(now);
+    this.was = new Map(was);
+    if (f()) return true;
+    Object.assign(this, { now, was, sorted });
+    return false;
+  }
+
+  private longest(to: "now" | "was"): Array<[string, string]> { return (this.sorted[to] ||= [...this[to]].sort((a, b) => b[0].length - a[0].length)); }
+
   /** The recording's text with this run's made-up values in it. */
-  toNow(s: string): string { return swap(s, this.now); }
+  toNow(s: string): string { return swap(s, this.longest("now")); }
   /** This run's text with the recording's made-up values in it. */
-  toWas(s: string): string { return swap(s, this.was); }
+  toWas(s: string): string { return swap(s, this.longest("was")); }
 
   deep<T extends Json | undefined>(v: T, to: "toNow" | "toWas" = "toNow"): T {
     if (!this.now.size) return v;
@@ -82,7 +99,7 @@ export class Pairs {
 }
 
 const WORD = /[A-Za-z0-9]/;
-function swap(s: string, map: Map<string, string>): string {
+function swap(s: string, map: Array<[string, string]>): string {
   if (s.length < SHORT) return s;
   for (const [a, b] of map) {
     if (s.includes(a)) {
@@ -120,7 +137,7 @@ export class Same {
 
   text(was: string, now: string): boolean {
     if (was === now) return true;
-    const bound = this.pairs.now.get(was);
+    const bound = this.pairs.of(was);
     if (bound !== undefined) return bound === now;
     const a = timeOf(was), b = timeOf(now);
     if (a !== null && b !== null) return Math.abs(a - b) <= this.slack() && was.length === now.length;
@@ -131,6 +148,7 @@ export class Same {
     // A session or a cursor kept as base64 text looks random, but it says something: compare that.
     const x = opened(was), y = opened(now);
     if (x !== undefined && y !== undefined) return !this.compare(x, y).length && this.pairs.add(was, now);
+    if (ka === "token" && kb === "token" && this.pairs.trying(() => this.piece(was, now))) return true;
     const la = unescaped(was).length, lb = unescaped(now).length;
     if (ka && kb && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(la - lb) <= (ka === "token" || kb === "token" ? 8 : 0)) {
       return fresh && this.pairs.add(was, now);
@@ -138,6 +156,12 @@ export class Same {
     // Something made up inside a longer text: "/orders/3f0c…/receipt", "sid=…; Path=/".
     const both = split(was, now);
     return both !== null && both.every(([p, q]) => p === q || (p.length >= SHORT && this.text(p, q)));
+  }
+
+  /** "sid=s%3Aid.signature" as a whole looks random too. But the id in it is what the database knows. */
+  private piece(was: string, now: string): boolean {
+    const name = was.match(/^(?:[\w.$-]{1,60}=)?(?:s%3A|s:)?/i)![0], a = was.slice(name.length).split("."), b = now.slice(name.length).split(".");
+    return now.startsWith(name) && (name !== "" || a.length > 1) && a.length === b.length && a.every((p, i) => p === b[i] || (p.length >= SHORT && this.text(p, b[i])));
   }
 
   /** Two login tokens are alike when they say the same. */
@@ -164,7 +188,7 @@ export class Same {
     } else if (was && now && typeof was === "object" && typeof now === "object" && !Array.isArray(was) && !Array.isArray(now)) {
       const left = new Set(Object.keys(now));
       for (const k of Object.keys(was)) {
-        const key = left.has(k) ? k : left.has(this.pairs.now.get(k) || "\0") ? this.pairs.now.get(k)! : undefined;
+        const key = left.has(k) ? k : left.has(this.pairs.of(k) || "\0") ? this.pairs.of(k)! : undefined;
         if (key === undefined) { out.push({ at: join(at, k), was: was[k], now: undefined }); continue; }
         left.delete(key);
         this.compare(was[k], now[key], join(at, k), out, max, varies);
@@ -235,6 +259,37 @@ function opened(s: string): Json | undefined {
   const x = unescaped(s);
   if (x.length < 8 || !/^(?:ey|W[1-9yz]|e[yw3])[\w+/-]*={0,2}$/.test(x)) return undefined;
   try { const v = JSON.parse(Buffer.from(x, "base64").toString("utf8")) as Json; return v && typeof v === "object" ? v : undefined; } catch { return undefined; }
+}
+
+const MEASURED = /^(?:took|elapsed|(?:response|query|search|exec|execution|process|processing|request|render|elapsed)[-_ ]?(?:time|duration)|(?:took|elapsed|(?:response|query|search|exec|execution|process|processing|request|render|elapsed)[-_ ]?(?:time|duration)?)[-_ ]?(?:in[-_ ]?)?(?:ms|millis|seconds|secs))$/i;
+const PERHAPS = /^(?:time|duration|runtime|latency)$/i;
+
+/**
+ * "took": 12 and "time": "0.01" say how long the answer took. Two runs can give the same by luck, so comparing them doesn't
+ * show it. The name has to say it, and the number has to fit how long the request really took. A "duration" of 30 is most
+ * likely that of a film, so a name like that needs a fraction as well, and nothing that a database said is taken for one.
+ */
+export function durations(r: { calls: Array<{ answer: Json }>; body?: Json; response: { headers: Obj; body?: Json }; took: number }): string[] {
+  const given = new Set<string>(), out: string[] = [];
+  const gather = (v: Json | undefined): void => {
+    if (typeof v === "number" || (typeof v === "string" && v.length < 16)) given.add(String(v));
+    else if (typeof v === "string") { if (/^\s*[[{]/.test(v)) try { gather(JSON.parse(v) as Json); } catch { /* only looked like JSON */ } }
+    else if (v && typeof v === "object") for (const x of Object.values(v)) gather(x);
+  };
+  gather(r.body);
+  for (const c of r.calls) gather(c.answer);
+  const fits = (n: number): boolean => n === 0 || (n >= r.took * 0.1 && n <= r.took + 10);
+  const look = (v: Json | undefined, at: string): void => {
+    if (Array.isArray(v)) v.slice(0, 50).forEach((x, i) => look(x, `${at}[${i}]`));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) {
+      const name = k.replace(/^x-/i, ""), sure = MEASURED.test(name);
+      const m = (sure || PERHAPS.test(name)) && !given.has(String(x)) && (typeof x === "number" || typeof x === "string") ? String(x).match(/^(\d+(\.\d+)?)\s*(ms|s)?$/) : null;
+      if (m && (sure || m[2] || m[3]) && ((m[3] !== "s" && fits(Number(m[1]))) || (m[3] !== "ms" && fits(Number(m[1]) * 1000)))) out.push(join(at, k)); else look(x, join(at, k));
+    }
+  };
+  look(r.response.headers, "headers");
+  look(r.response.body, "body");
+  return out;
 }
 
 /**

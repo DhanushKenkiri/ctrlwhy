@@ -68,6 +68,28 @@ describe("when two answers are the same", () => {
     assert.deepEqual(differs({ c: cookie("ann", 0) }, { c: cookie("bob", 0) }), ["c"]);
   });
 
+  it("logs in with a session that is kept in a database", () => {
+    // The id goes to the database, and the signed cookie has the same id in it. Both have to be sent as this run made them.
+    const sign = (id) => `s%3A${id}.${encodeURIComponent(createHmac("sha256", "secret").update(id).digest("base64").replace(/=+$/, ""))}`;
+    for (let i = 0; i < 50; i++) {
+      const [then, now] = [randomBytes(24).toString("base64url"), randomBytes(24).toString("base64url")];
+      const pairs = new R.Pairs(), s = new R.Same(pairs, () => 1500);
+      assert.deepEqual(s.compare([then], [now]), []);
+      assert.deepEqual(s.compare(`express.sid=${sign(then)}; Path=/; HttpOnly`, `express.sid=${sign(now)}; Path=/; HttpOnly`), []);
+      assert.equal(pairs.toNow(`theme=dark; express.sid=${sign(then)}`), `theme=dark; express.sid=${sign(now)}`);
+      assert.equal(pairs.toWas(sign(now)), sign(then));
+    }
+  });
+
+  it("leaves out how long an answer took, but not how long a film is", () => {
+    const of = (body, answers = [], took = 12) => R.durations({ calls: answers.map((answer) => ({ answer })), response: { headers: {}, body }, took });
+    assert.deepEqual(of({ time: "0.01", took: 9, elapsedMs: 11.5, meta: { queryTime: 0, response_time: "10ms" } }), ["body.time", "body.took", "body.elapsedMs", "body.meta.queryTime", "body.meta.response_time"]);
+    // A name that can mean something else, a number that doesn't fit, and one that a database said.
+    assert.deepEqual(of({ duration: 10, time: "10:30", took: 4000, runtime: 11, timeout: 12 }), []);
+    assert.deepEqual(of({ took: 9 }, [{ rows: [["9"]] }]), []);
+    assert.deepEqual(R.durations({ calls: [], response: { headers: { "x-response-time": "3.1ms", "content-type": "text/html" } }, took: 5 }), ['headers["x-response-time"]'].map((x) => x.replace('["x-response-time"]', ".x-response-time")));
+  });
+
   it("opens JSON that is kept in a string", () => {
     assert.deepEqual(differs({ v: JSON.stringify({ id: randomUUID(), n: 1 }) }, { v: JSON.stringify({ id: randomUUID(), n: 1 }) }), []);
     assert.deepEqual(differs({ v: JSON.stringify({ id: randomUUID(), n: 1 }) }, { v: JSON.stringify({ id: randomUUID(), n: 2 }) }), ["v"]);
@@ -83,6 +105,21 @@ describe("what an app asks", () => {
     assert.equal(w("redis", "SET"), true);
     assert.equal(w("http", "GET https://api.example.com/x"), false);
     assert.equal(w("http", "POST https://api.example.com/x"), true);
+  });
+
+  it("knows what opening and closing a transaction is told, without a recording", () => {
+    const calls = [{ to: "postgres", ask: "INSERT INTO orders (total) VALUES ($1) RETURNING id", with: ["5"], answer: { done: "INSERT 0 1" } }];
+    const f = new R.Finder(calls, new R.Same(), new R.Finder([], new R.Same()));
+    assert.deepEqual(f.find("postgres", "BEGIN").answer, { done: "BEGIN" });
+    assert.ok(f.find("postgres", calls[0].ask, ["5"]));
+    assert.deepEqual(f.find("postgres", "SAVEPOINT a").answer, { done: "SAVEPOINT" });
+    assert.deepEqual(f.find("postgres", "ROLLBACK TO SAVEPOINT a").answer, { done: "ROLLBACK" });
+    assert.deepEqual(f.find("mysql", "START TRANSACTION").answer, {});
+    assert.deepEqual(f.find("postgres", "INSERT INTO log (what) VALUES ('order')").answer, { done: "INSERT 0 1" });
+    assert.equal(f.find("postgres", "INSERT INTO log (what) VALUES ('order') RETURNING id"), undefined);
+    assert.equal(f.find("postgres", "UPDATE stock SET n = n - 1"), undefined, "how many rows that changed is not known");
+    assert.equal(f.finish().unknown.length, 2);
+    for (const q of ["SELECT 1", "BEGIN; DELETE FROM t", "release_all()"]) assert.equal(R.stepOf({ to: "postgres", ask: q }), "", q);
   });
 
   it("keeps other services' secrets out of the file", () => {
@@ -232,8 +269,8 @@ describe("the demo: from a changed answer to the reason", () => {
   });
 
   it("names the old value of the field that was asked about, not of another one", () => {
-    assert.match(run(dir, ["why", "POST /orders", "currency"]).text, /server\.js:19[\s\S]*With only this line put back, there is no currency again\./);
-    assert.match(run(dir, ["why", "POST /orders", "items"]).text, /there is no items again\./);
+    assert.match(run(dir, ["why", "POST /orders", "currency"]).text, /server\.js:19[\s\S]*With only this line put back, the answer has no currency again\./);
+    assert.match(run(dir, ["why", "POST /orders", "items"]).text, /the answer has no items again\./);
   });
 
   it("puts the commit next to every field of an answer", () => {
@@ -338,6 +375,46 @@ function database(reply) {
   });
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({ port: server.address().port, close: () => new Promise((done) => { server.close(done); server.closeAllConnections?.(); }) })));
 }
+
+describe("work that goes on after the answer", () => {
+  it("belongs to the request that started it, and one that brings the app down doesn't take the others with it", async () => {
+    const dir = tempDir("later"), { spawn } = await import("node:child_process");
+    const db = await database((sql, args) => (/FROM people/.test(sql) ? [{ name: `P${args[0]}` }] : /FROM t/.test(sql) ? [{ n: sql.length }] : []));
+    fs.writeFileSync(path.join(dir, "db.js"), R.db);
+    const app = `const http = require("node:http"), { query } = require("./db");
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x"), send = (v) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(v)); };
+  try {
+    if (url.pathname === "/post") { send({ ok: true }); for (const t of ["a", "b", "c"]) { await new Promise((ok) => setTimeout(ok, 25)); await query("SELECT n FROM t" + t); } return; }
+    if (url.pathname === "/slow") { await new Promise((ok) => setTimeout(ok, 200)); return send(await query("SELECT name FROM people WHERE id = $1", ["1"])); }
+    /* here */
+    send(await query("SELECT name FROM people WHERE id = $1", [url.pathname]));
+  } catch { server.close(); req.socket.destroy(); setTimeout(() => process.exit(1), 30); }
+}).listen(process.env.APP_PORT);
+`;
+    fs.writeFileSync(path.join(dir, "app.js"), app);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `const at = "http://127.0.0.1:" + process.env.PORT;\nfor (const u of ["/post", "/slow", "/x", "/y", "/z"]) await (await fetch(at + u)).text();\n`);
+    const start = (...args) => new Promise((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, NO_COLOR: "1", CTRLWHY_GITHUB: "off", PGPORT: String(db.port), APP_PORT: "0" } });
+      let out = "";
+      p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
+      p.on("close", (code) => ok({ code, out }));
+    });
+    const r = await start("record", "--with", "node traffic.mjs", "node", "app.js");
+    await db.close();
+    assert.match(r.out, /✓ 5 requests in \.ctrlwhy/, r.out);
+    const asks = (f) => JSON.parse(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", f), "utf8")).calls.map((c) => c.ask);
+    assert.deepEqual(asks("001-GET-post.json"), ["SELECT n FROM ta", "SELECT n FROM tb", "SELECT n FROM tc"]);
+    assert.equal(asks("002-GET-slow.json").length, 1);
+    const same = await start("test");
+    assert.match(same.out, /✓ 5 requests: 5 the same/, same.out);
+    fs.writeFileSync(path.join(dir, "app.js"), app.replace("/* here */", `if (url.pathname === "/x") await query("SELECT max(n) FROM t");`));
+    const down = await start("test", "--no-find");
+    assert.match(down.out, /✗ GET \/x\n\s+not recorded\s+postgres: SELECT max\(n\) FROM t/, down.out);
+    assert.match(down.out, /5 requests: 4 the same, 1 not recorded/, down.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
 
 describe("recording an app, then testing it without its database", () => {
   let dir, db, asked;

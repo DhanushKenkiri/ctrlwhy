@@ -1,5 +1,6 @@
 // Postgres, protocol version 3: simple and extended queries, prepared statements, transactions.
 import { packText, unpackText, type Call, type Json, type Obj } from "../format";
+import { stepOf } from "../find";
 import { Bytes, type Actor, type Context, type Heard, type Listener, type Stage, type Wire } from "./wire";
 
 const TYPES: Record<number, string> = {
@@ -239,13 +240,13 @@ export const postgres: Wire = {
       if (tx === "T") tx = "E";
     };
     const unknown = (sql: string): Obj => ({ code: "CW001", message: `Not in the Ctrl+Why recording: ${sql.replace(/\s+/g, " ").slice(0, 160)}` });
-    const play = (r: Result, describeIt: boolean): boolean => {
+    const play = (r: Result, describeIt: boolean, sql: string): boolean => {
       if (r.error) { fail(r.error); return false; }
       if (r.empty) { msg("I"); return true; }
       if (describeIt && r.columns) describe(r.columns);
       for (const x of r.rows || []) msg("D", i16(x.length), ...x.map((v) => { if (v === null) return i32(-1); const b = unpackText(v); return Buffer.concat([i32(b.length), b]); }));
       const done = r.done || "SELECT 0";
-      if (/^(?:BEGIN|START TRANSACTION)/.test(done)) tx = "T"; else if (/^(?:COMMIT|ROLLBACK)$/.test(done)) tx = "I";
+      if (/^(?:BEGIN|START TRANSACTION)/.test(done)) tx = "T"; else if (/^(?:COMMIT|ROLLBACK)$/.test(done)) tx = stepOf({ to: "postgres", ask: sql }) === "ROLLBACK TO" ? "T" : "I";
       if (done === "suspended") msg("s"); else msg("C", z(done));
       return true;
     };
@@ -266,7 +267,7 @@ export const postgres: Wire = {
         if (type === "Q") {
           const sql = cstr(body, 0)[0];
           const call = stage.find(ctx, "postgres", sql, undefined);
-          if (!call && settles(sql)) msg("C", z("SET")); else if (!call) fail(unknown(sql)); else for (const r of results(call)) if (!play(r, true)) break;
+          if (!call && settles(sql)) msg("C", z("SET")); else if (!call) fail(unknown(sql)); else for (const r of results(call)) if (!play(r, true, sql)) break;
           ready();
           return;
         }
@@ -290,7 +291,7 @@ export const postgres: Wire = {
           const call = stage.find(ctx, "postgres", portal.stmt.sql, portal.args.length ? portal.args : undefined);
           if (!call && settles(portal.stmt.sql)) { msg("C", z("SET")); return; }
           if (!call) { failed = true; fail(unknown(portal.stmt.sql)); return; }
-          for (const r of results(call)) if (!play(r, false)) { failed = true; break; }
+          for (const r of results(call)) if (!play(r, false, portal.stmt.sql)) { failed = true; break; }
         }
       },
     });

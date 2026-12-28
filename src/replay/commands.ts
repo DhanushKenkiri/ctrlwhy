@@ -83,7 +83,8 @@ const notYet = (what: string[], c: Paint): string => (what.length ? `Not underst
 const rel = (p: string): string => path.relative(process.cwd(), p).replace(/\\/g, "/") || ".";
 /** What the app said before it stopped: the error itself first, because the end of the output is mostly the stack. */
 const failure = (p: Played, cwd: string, c: Paint): string => {
-  const t = trouble(p.output, fs.realpathSync(cwd));
+  const t = trouble(p.output, fs.realpathSync(cwd)), asks = p.output.match(/Not in the Ctrl\+Why recording: ([^\n]+)/)?.[1];
+  if (asks) return `${c.coral("✗")} When it starts, the app now asks for something that was not recorded:\n    ${asks.trim().replace(/\s+/g, " ").slice(0, 200)}\n${c.dim("Record it again with its database running, and it is known.")}`;
   return `${c.coral("✗")} ${p.why}\n${t ? troubleLines(t).map((l) => `    ${l}`).join("\n") : tailOf(p.output, c)}`;
 };
 /** The end of what the app said, without the lines of the stack that are not in its own files: they would push out the error itself. */

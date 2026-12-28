@@ -108,7 +108,7 @@ export class Case {
   }
 
   /** What exactly in this state makes the difference? Puts pieces of it back until the old answer returns. */
-  async prove(n: number, states: string[], index: number, was: string, unsure: string[], by: Mark = this.mark): Promise<{ cause: Cause; healed?: Played }> {
+  async prove(n: number, states: string[], index: number, was: string, unsure: string[], by: Mark = this.mark): Promise<{ cause: Cause; healed?: Played; noise?: boolean }> {
     const { root } = this.o;
     const sha = states[index], parent = states[index - 1], to = sha === DIRTY ? null : sha;
     await this.see(sha, n, by);
@@ -135,6 +135,16 @@ export class Case {
       const p = tried.get(k);
       return Boolean(p) && by(p!, this.byN.get(n)!) === was;
     };
+    // An answer that wavers by itself can look like the work of any change. So the last word is said twice, with it and without it.
+    const holds = async (list: Hunk[]): Promise<boolean> => {
+      if (this.late()) return true;
+      this.o.onStep?.("checking it once more");
+      const t = this.byN.get(n)!;
+      await this.place(sha);
+      if (by(await this.w.run(this.only, this.last), t) === was) return false;
+      await putBack(root, this.w, parent, to, list);
+      return by(await this.w.run(this.only, this.last), t) === was;
+    };
     const main = all.filter((h) => !ASIDE.test(h.file) && !LOCK.test(h.file));
     const start = main.length && await fixes(main) ? main : all.length && main.length !== all.length && await fixes(all) ? all : null;
     if (!start) { cause.hunks = tidy(main.slice(0, 3)); return { cause }; }
@@ -155,10 +165,10 @@ export class Case {
       let few: Edit[] | undefined;
       for (const e of likely(c).slice(0, 6)) if (await back([e])) { few = [e]; break; }
       few ||= c.edits.length > 2 && c.edits.length <= 12 ? await smallest(c.edits, back) : c.edits;
-      if (few.length < c.edits.length) { cause.hunks = [shown(h, c, few)]; return { cause, healed: tried.get(key([undo(h, c, few)])) || undefined }; }
+      if (few.length < c.edits.length) { cause.hunks = [shown(h, c, few)]; return { cause, healed: tried.get(key([undo(h, c, few)])) || undefined, noise: !await holds([undo(h, c, few)]) }; }
     }
     cause.hunks = tidy(least);
-    return { cause, healed: tried.get(key(least)) || undefined };
+    return { cause, healed: tried.get(key(least)) || undefined, noise: !await holds(least) };
   }
 
   aside = (states: string[]) => (): Promise<Set<string>> => ignorable(this.o.root, states);
@@ -192,7 +202,8 @@ export async function findCauses(o: FindOptions): Promise<Found> {
         if (!hit) break;
         // Until here the newest commit was taken to be what is in your folder. Now it has to show it.
         if (states[hit.index] === c.head && await c.see(c.head, n) === "ok") { clean = true; break; }
-        const { cause, healed } = await c.prove(n, states, hit.index, was, hit.unsure);
+        const { cause, healed, noise } = await c.prove(n, states, hit.index, was, hit.unsure);
+        if (noise) { if (!round) add(found.outside, n, { why: "The same code answers it differently from one run to the next, so no commit is blamed.", hints: ["Record it again: what is different on every run is learned then."] }); break; }
         // A second change to the same answer is only named when putting it back shows it. Anything less may be noise.
         if (round && !cause.proven) break;
         // The same lines often break several requests. Those need no search of their own.
@@ -209,7 +220,7 @@ export async function findCauses(o: FindOptions): Promise<Found> {
         lo = hit.index; was = after;                             // changed again later: look for that one too
       }
       if (clean) add(found.outside, n, { why: "A clean copy of this commit still gives the recorded answer.", hints: ["Something git doesn't track is different in your folder, such as .env, a build folder or node_modules."] });
-      else if (!has(n)) add(found.outside, n, { why: "It could not be traced to one commit.", hints: [] });
+      else if (!has(n) && !found.outside.some((x) => x.tests.includes(n))) add(found.outside, n, { why: "It could not be traced to one commit.", hints: [] });
     }
   } finally {
     found.ran = c.w.runs;
@@ -317,7 +328,10 @@ async function goodPlaces(o: FindOptions, t: Test, head: string, at: Map<string,
   const from = t.r.accepted?.[t.r.accepted.length - 1]?.commit || o.app.commit;
   const base = from ? (await isAncestor(o.root, from, head) ? from : await mergeBase(o.root, from, head)) : null;
   // The branch it was recorded on may have been merged: then the merge is the first place on this line that has it.
-  const list = [touched, base && !at.has(base) ? (await git(["rev-list", "--first-parent", "--ancestry-path", "--reverse", `${base}..${head}`], o.root).catch(() => "")).split("\n")[0] : base].filter((s): s is string => Boolean(s) && at.has(s!));
+  // Asked in two steps: git 2.43 finds nothing when --first-parent and --ancestry-path come together.
+  const after = base && !at.has(base) ? (await git(["rev-list", "--ancestry-path", `${base}..${head}`], o.root).catch(() => "")).split("\n").filter((s) => at.has(s)) : [];
+  const merged = after.reduce<string | undefined>((a, s) => (a === undefined || at.get(s)! > at.get(a)! ? s : a), undefined);
+  const list = [touched, base && at.has(base) ? base : merged].filter((s): s is string => Boolean(s) && at.has(s!));
   return [...new Set(list)].sort((a, b) => at.get(a)! - at.get(b)!);
 }
 
@@ -449,7 +463,7 @@ function tidy(list: Hunk[]): Hunk[] {
 async function outside(o: FindOptions, from: string | undefined, p: Played | undefined, t: Test): Promise<{ why: string; hints: string[] }> {
   if (!from && t.r.accepted?.length && !t.r.accepted[t.r.accepted.length - 1].commit) return { why: "Its last answer was accepted before the code was committed, so there is no commit to compare with.", hints: ["Commit your work together with the .ctrlwhy folder."] };
   if (!from) return {
-    why: o.app.commit ? `The recording was made at ${o.app.commit.slice(0, 7)}, which this copy of the repository doesn't have.` : "The recording doesn't say which commit it was made at.",
+    why: o.app.commit ? `The recording was made at ${o.app.commit.slice(0, 7)}, which is not in the history of this branch.` : "The recording doesn't say which commit it was made at.",
     hints: [process.env.GITHUB_ACTIONS ? "Fetch the whole history: actions/checkout with fetch-depth: 0." : "If this is a shallow clone, run: git fetch --unshallow"],
   };
   if (p && !p.results.size) return { why: `The code from the time of the recording (${from.slice(0, 7)}) doesn't start here: ${p.why}`, hints: p.output.trim().split("\n").map((l) => l.trim().slice(0, 200)).filter((l) => /error|cannot|could not|not found/i.test(l) && !/^(?:>|at )/.test(l)).slice(0, 3) };

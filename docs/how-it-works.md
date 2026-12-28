@@ -10,14 +10,16 @@ And where it can be wrong.
 - reads along on every connection your app opens, and understands the PostgreSQL, MySQL, MongoDB, Redis and HTTP/1.1
   protocols well enough to write down each question and its answer,
 - does the same inside Prisma's query engine and SQLite, which don't use a connection,
-- knows which question belongs to which request, also when many run at once (Node's `AsyncLocalStorage`).
+- knows which question belongs to which request, also when many run at once (Node's `AsyncLocalStorage`). What a request goes on
+  with after its answer, such as counting or sending a notice, still belongs to it.
 
 Nothing is changed on the way. If it can't read something, it says so and stays out of the way.
 
-Right after recording, everything is replayed once on the same code. What differs then differs by itself:
+Right after recording, everything is replayed on the same code, again if something new was learned. What differs then differs by itself:
 
 - a short code such as `qzKqqr` is noted as made up,
-- a value that is new every time and can't be recognised elsewhere, such as "took 12 ms", is left out of later comparisons,
+- a value that is new every time and can't be recognised elsewhere is left out of later comparisons, and so is how long
+  something took (`"took": 12`), because two runs can agree on that by luck,
 - a request that doesn't repeat is marked, with the reason, so it never fails later for no reason.
 
 ## Replaying
@@ -48,11 +50,15 @@ For what your app asks:
 | It asks the same question with another value (`WHERE id = 8` instead of `7`) | changed |
 | It asks in other words, and the answer is the same with the recorded rows | reported, but passes. `--strict` makes it fail |
 | It asks something the recording has no answer for | fails, and says so |
+| It opens or closes a transaction that wasn't there | reported, but passes: the answer to `BEGIN` is always the same |
+| It adds an `INSERT` and reads nothing back (Postgres) | changed, and the rest of the answer is still compared |
 
 The third one is a real limit: with recorded rows, nobody can know that your new query returns the same ones.
 
 An answer that changed is asked for once more before anybody is blamed. If it is as recorded the second time, it depends on
 something that comes and goes, such as how fast your computer was. `test` tells you, and doesn't count it.
+
+An app that shuts itself down after an error is started again without that request, so the others are still tested.
 
 ## Which commit?
 
@@ -66,6 +72,8 @@ On our test apps one try takes between 0.3 and 3 seconds.
 - Commits that only touch files a server doesn't read (docs, tests, pictures) are tried last.
 - A commit that doesn't start is stepped over. If that leaves several, all of them are named.
 - If your app has to be built, every try is built first. That is slower.
+- What was found is tried a second time, with the change and without it. If the same code doesn't answer the same way twice, no
+  commit is blamed.
 - If the old code gives the new answer too, it isn't the code. Then you see what else moved: packages, Node, untracked files.
 
 ## The commit next to every field
