@@ -1,0 +1,133 @@
+// Starts the app with our hook in it, reads what the hook reports, and stops the app again.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Asked } from "./find";
+import type { Answer, App, Call, Json, Obj } from "./format";
+import type { Result } from "./hook";
+
+export type Note =
+  | { t: "listening"; port: number }
+  | { t: "service"; host: string; is: string }
+  | { t: "hello"; host: string; is: string; info: Json }
+  | { t: "cannot"; what: string }
+  | { t: "cut"; n: number; request: string }
+  | { t: "call"; n: number; call: Call }
+  | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
+  | Result
+  | { t: "end"; boot: { unknown: Asked[] } };
+
+/** hook.js sits next to the file that is running: dist/cli.js, dist/lib.js or the copy inside the VS Code extension. */
+export function hookFile(): string {
+  for (const d of [__dirname, path.join(__dirname, "..", "..", "dist")]) { const f = path.join(d, "hook.js"); if (fs.existsSync(f)) return f; }
+  throw new Error("hook.js is missing from this installation of Ctrl+Why. Reinstall it with: npm install -g ctrlwhy");
+}
+
+/** Reads a growing file line by line. */
+export class Tail {
+  private at = 0;
+  private rest = "";
+  private timer?: NodeJS.Timeout;
+  constructor(private file: string, private each: (n: Note) => void) {}
+  start(every = 40): this { this.timer = setInterval(() => this.read(), every); return this; }
+  read(): void {
+    let fd: number;
+    try { fd = fs.openSync(this.file, "r"); } catch { return; }
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size <= this.at) return;
+      const b = Buffer.alloc(size - this.at);
+      const n = fs.readSync(fd, b, 0, b.length, this.at);
+      // A character can be cut in half at the end of what is there so far; only whole lines are used.
+      const nl = b.lastIndexOf(10, n - 1);
+      if (nl < 0) return;
+      this.at += nl + 1;
+      const lines = (this.rest + b.toString("utf8", 0, nl)).split("\n");
+      this.rest = "";
+      for (const l of lines) if (l) { let note: Note; try { note = JSON.parse(l) as Note; } catch { continue; } this.each(note); }
+    } finally { fs.closeSync(fd); }
+  }
+  stop(): void { clearInterval(this.timer); this.read(); }
+}
+
+export interface Started { child: ChildProcess; exited: Promise<number | null>; output(): string; stop(): Promise<void> }
+
+/** Ends a process and everything it started. `group`: it was started as the head of its own group. */
+export function stopTree(pid: number, group: boolean): void {
+  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  else { try { process.kill(group ? -pid : pid, "SIGKILL"); } catch { /* it just left */ } }
+}
+
+const quoteWin = (s: string): string => (/^[\w./\\:@=-]+$/.test(s) ? s : `"${s.replace(/"/g, '\\"')}"`);
+
+/** `loud`: the app writes to this terminal, as it would without us. */
+export function start(command: string[], cwd: string, env: Record<string, string | undefined>, loud: boolean): Started {
+  const hook = hookFile().replace(/\\/g, "/");
+  const options = `${process.env.NODE_OPTIONS || ""} --require "${hook}"`.trim();
+  const all = { ...process.env, ...env, NODE_OPTIONS: options };
+  const win = process.platform === "win32";
+  // On Windows npm, npx, tsx and the like are .cmd files, which only a shell can start.
+  const child = win && !/(?:^|[\\/])node(?:\.exe)?$/i.test(command[0])
+    ? spawn(command.map(quoteWin).join(" "), { cwd, env: all, shell: true, stdio: loud ? "inherit" : ["ignore", "pipe", "pipe"], windowsHide: true })
+    : spawn(command[0], command.slice(1), { cwd, env: all, stdio: loud ? "inherit" : ["ignore", "pipe", "pipe"], detached: !win && !loud, windowsHide: true });
+  let text = "";
+  const keep = (b: Buffer): void => { text = (text + b.toString("utf8")).slice(-20_000); };
+  child.stdout?.on("data", keep);
+  child.stderr?.on("data", keep);
+  let done = false;
+  // Whatever ends us, the app we started must not stay behind.
+  const orphan = (): void => { if (!done && child.pid) stopTree(child.pid, !loud); };
+  process.once("exit", orphan);
+  const exited = new Promise<number | null>((ok) => {
+    const end = (code: number | null): void => { done = true; process.off("exit", orphan); ok(code); };
+    child.once("error", (e) => { text += `\n${e.message}`; end(-1); });
+    child.once("exit", end);
+  });
+  const stop = async (): Promise<void> => {
+    if (done || !child.pid) return;
+    stopTree(child.pid, !loud);
+    await Promise.race([exited, new Promise((ok) => setTimeout(ok, 3000))]);
+  };
+  return { child, exited, output: () => text, stop };
+}
+
+export interface Played {
+  results: Map<number, Result>;
+  ok: boolean;          // the app started and every request was tried
+  why?: string;         // why not
+  output: string;
+  ms: number;
+}
+
+/** Starts the app on nothing but the recording and sends it every recorded request, in order. */
+export async function play(cwd: string, dir: string, app: App, o: { last?: number; only?: number[]; patience?: number; each?: (r: Result) => void } = {}): Promise<Played> {
+  const began = Date.now();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ctrlwhy-"));
+  const out = path.join(tmp, "notes");
+  fs.writeFileSync(out, "");
+  const results = new Map<number, Result>();
+  let end: Extract<Note, { t: "end" }> | undefined;
+  let listening = false;
+  let latest = Date.now();
+  const tail = new Tail(out, (n) => {
+    latest = Date.now();
+    if (n.t === "result") { results.set(n.n, n); o.each?.(n); } else if (n.t === "end") end = n; else if (n.t === "listening") listening = true;
+  }).start(15);
+  const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
+  const patience = o.patience ?? 45_000;
+  let code: number | null | undefined;
+  void run.exited.then((c) => { code = c; });
+  while (!end) {
+    await new Promise((ok) => setTimeout(ok, 15));
+    if (code !== undefined) { tail.read(); break; }
+    if (Date.now() - latest > patience) break;
+  }
+  await run.stop();
+  tail.stop();
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still open for a moment on Windows */ }
+  const why = end ? undefined
+    : code !== undefined ? `The app stopped by itself${code ? ` with exit code ${code}` : ""}${listening ? " while requests were being replayed" : " before it was ready"}.`
+      : listening ? "The app stopped answering." : `The app did not open a port within ${Math.round(patience / 1000)} s.`;
+  return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began };
+}

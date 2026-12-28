@@ -328,7 +328,7 @@ export class Memory {
     } catch { return undefined; }
   }
 
-  async why(q: { file?: string; line?: number; endLine?: number; commit?: string }): Promise<WhyAnswer> {
+  async why(q: { file?: string; line?: number; endLine?: number; commit?: string; rev?: string }): Promise<WhyAnswer> {
     if (q.commit) {
       const c = await this.commit(q.commit) || (await G.readCommits(this.root, [q.commit]))[0];
       if (!c) throw new Error(`No commit ${q.commit} in this repository`);
@@ -337,13 +337,13 @@ export class Memory {
     }
     if (!q.file) throw new Error("Give a file (and optionally a line), or a commit");
     const file = this.rel(q.file);
-    if (!fs.existsSync(path.join(this.root, file))) throw new Error(`${file} does not exist in ${this.root}`);
+    if (!q.rev && !fs.existsSync(path.join(this.root, file))) throw new Error(`${file} does not exist in ${this.root}`);
     const out: WhyAnswer = { file, uncommitted: false, lines: [], related: [] };
     if (q.line) {
       const start = Math.max(1, q.line), end = Math.max(start, q.endLine || start);
       out.range = [start, end];
       let blamed: G.BlameLine[] = [];
-      try { blamed = await G.blame(this.root, file, start, Math.min(end, start + 400)); } catch (e) {
+      try { blamed = await G.blame(this.root, file, start, Math.min(end, start + 400), q.rev); } catch (e) {
         if (/no such path|not tracked|no such ref/i.test((e as Error).message)) { out.uncommitted = true; return out; }
         throw e;
       }

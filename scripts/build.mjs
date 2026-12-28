@@ -24,6 +24,8 @@ const common = {
 const builds = [
   { ...common, entryPoints: [path.join(root, "src/cli.ts")], outfile: path.join(root, "dist/cli.js"), banner: { js: "#!/usr/bin/env node" } },
   { ...common, entryPoints: [path.join(root, "src/lib.ts")], outfile: path.join(root, "dist/lib.js") },
+  // Loaded into the app that is being recorded or replayed. It has to be a file of its own.
+  { ...common, entryPoints: [path.join(root, "src/replay/hook.ts")], outfile: path.join(root, "dist/hook.js") },
 ];
 if (fs.existsSync(path.join(root, "src/vscode/extension.ts"))) {
   builds.push({ ...common, entryPoints: [path.join(root, "src/vscode/extension.ts")], outfile: path.join(root, "vscode/dist/extension.js"), external: ["vscode"] });
@@ -42,4 +44,5 @@ if (!watch) {
 if (fs.existsSync(path.join(root, "vscode"))) {
   fs.mkdirSync(path.join(root, "vscode/dist"), { recursive: true });
   fs.copyFileSync(path.join(root, "dist/cli.js"), path.join(root, "vscode/dist/cli.js"));
+  fs.copyFileSync(path.join(root, "dist/hook.js"), path.join(root, "vscode/dist/hook.js"));
 }

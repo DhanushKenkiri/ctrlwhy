@@ -48,6 +48,7 @@
   "files": [
     "dist/cli.js",
     "dist/lib.js",
+    "dist/hook.js",
     "dist/types",
     "skill/ctrlwhy/SKILL.md",
     "README.md",

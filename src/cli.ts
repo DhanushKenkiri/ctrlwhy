@@ -13,6 +13,7 @@ import { listStores } from "./core/store";
 import { VERSION, ago, ctrlwhyHome, day, envVar } from "./core/util";
 import { runHook } from "./hooks/claude";
 import { startMcp } from "./mcp/server";
+import { acceptCommand, isRequest, recordCommand, testCommand, whyAnswerCommand } from "./replay/commands";
 import { exportMemory } from "./share";
 import { startUi } from "./ui/server";
 
@@ -37,7 +38,7 @@ function parse(argv: string[]): { cmd: string; args: string[]; flags: Flags } {
   return { cmd: args.shift() || "", args, flags };
 }
 
-const VALUE_FLAGS = new Set(["limit", "task", "path", "said", "why", "forbid", "port", "repo", "scope", "format", "out", "github-limit", "status", "topic", "base"]);
+const VALUE_FLAGS = new Set(["limit", "task", "path", "said", "why", "forbid", "port", "repo", "scope", "format", "out", "github-limit", "status", "topic", "base", "budget"]);
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = {
@@ -143,6 +144,8 @@ function ask(question: string): Promise<string> {
 }
 
 async function main(argv: string[]): Promise<number> {
+  // The words after `record` are somebody's command, with flags of its own.
+  if (argv[0] === "record" && !/^(?:-h|--help)$/.test(argv[1] || "")) return recordCommand(argv.slice(1), c);
   const { cmd, args, flags } = parse(argv);
   if (cmd === "hook") { await runHook(args[0] || ""); return 0; }
   if (cmd === "mcp") { await startMcp({ repo: typeof flags.repo === "string" ? flags.repo : undefined }); return -1; }
@@ -187,7 +190,8 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "why": {
-      if (!args[0]) throw new Error("Usage: ctrlwhy why <file>[:line[-end]] | <commit>");
+      if (!args[0]) throw new Error("Usage: ctrlwhy why <file>[:line[-end]] | <commit> | \"POST /orders\" [field]");
+      if (isRequest(args[0])) return whyAnswerCommand(args, flags, c);
       const m = await open(flags);
       await ensureSynced(m, flags);
       const a = await m.why(parseTarget(args[0]));
@@ -240,6 +244,9 @@ async function main(argv: string[]): Promise<number> {
       if (flags.json) json(d); else print(renderDecision(d));
       return 0;
     }
+    case "test": return testCommand(args, flags, c);
+    case "accept": return acceptCommand(args, flags, c);
+    case "blame": return whyAnswerCommand(args, flags, c);
     case "check": {
       const m = await open(flags);
       await ensureSynced(m, { ...flags, quiet: flags.quiet || flags.format === "github" });

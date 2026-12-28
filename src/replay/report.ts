@@ -1,0 +1,111 @@
+// What people see in the terminal, on a pull request and as JSON.
+import type { CommitMeta } from "../core/git";
+import { ago, clip } from "../core/util";
+import type { Blamed, Cause, Found, Hunk } from "./culprit";
+import type { Played } from "./run";
+import type { Test } from "./store";
+import type { Story, Told } from "./story";
+import { calls, count, explain, show, verdict } from "./test";
+
+export interface Paint { teal(s: string): string; coral(s: string): string; dim(s: string): string; bold(s: string): string }
+export const plural = (n: number, one: string, many = one + "s"): string => `${n} ${n === 1 ? one : many}`;
+const secs = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+
+export function results(tests: Test[], p: Played, c: Paint): string[] {
+  const out: string[] = [];
+  for (const t of tests) {
+    const r = p.results.get(t.n), v = verdict(r, t);
+    if (v === "changed" || v === "asks") {
+      out.push(`${c.coral("✗")} ${c.bold(t.r.request)}`, ...(r ? explain(r) : [p.why || "It was not tried."]).map((l) => `    ${l}`), "");
+    } else if (v === "reads") {
+      out.push(`${c.teal("✓")} ${t.r.request} ${c.dim("the same answer, but:")}`, ...calls(r!.seen).map((l) => c.dim(`    ${l}`)));
+    }
+  }
+  return out;
+}
+
+export function summary(tests: Test[], p: Played, c: Paint, ms: number): string {
+  const s = count(tests, p.results);
+  const bits = [s.same + s.reads ? `${s.same + s.reads} the same` : "", s.changed ? c.coral(`${s.changed} changed`) : "", s.asks ? c.coral(`${s.asks} not recorded`) : "", s.skipped ? `${s.skipped} skipped` : ""].filter(Boolean);
+  const mark = s.changed || s.asks ? "" : c.teal("✓ ");
+  return `${mark}${plural(tests.length, "request")}: ${bits.join(", ")}${c.dim(`   ${secs(ms)}, no database`)}`;
+}
+
+const who = (m: CommitMeta, pr?: number): string => `${m.author}, ${ago(m.at)}${pr ? `, #${pr}` : ""}`;
+
+function lines(h: Hunk, c: Paint, max = 6): string[] {
+  const out = [`  ${c.bold(`${h.file}:${Math.max(1, h.at)}`)}${h.whole ? c.dim(h.whole === "added" ? "  new file" : "  deleted") : ""}`];
+  const cut = (l: string[], sign: string, paint: (s: string) => string): void => {
+    const pad = Math.min(...[...h.was, ...h.now].filter((x) => x.trim()).map((x) => x.match(/^\s*/)![0].length), 40);
+    for (const x of l.slice(0, max)) { const y = x.slice(pad); out.push(paint(`  ${sign} ${y.length > 140 ? y.slice(0, 139) + "…" : y}`)); }
+    if (l.length > max) out.push(c.dim(`    … ${l.length - max} more lines`));
+  };
+  cut(h.was, "-", c.coral);
+  cut(h.now, "+", c.teal);
+  return out;
+}
+
+function quote(t: Told, c: Paint): string[] {
+  const words = (t.quote?.text || t.words || "").replace(/\s+/g, " ").trim();
+  return words ? [`  ${c.dim("“")}${clip(words, 320)}${c.dim("”")}`] : [];
+}
+
+export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Paint): string[] {
+  const names = x.tests.map((n) => tests.find((t) => t.n === n)!.r.request);
+  const what = names.length === 1 ? names[0] : names.length === 2 ? names.join(" and ") : `${names[0]} and ${names.length - 1} more`;
+  if (x.between) return [
+    `${c.bold(what)} changed in one of these commits. The ones in between don't start with the packages installed now:`,
+    ...x.between.slice(0, 6).map((m) => `  ${c.teal(m.sha.slice(0, 7))} ${m.subject} ${c.dim(who(m))}`), ...(x.between.length > 6 ? [c.dim(`  … and ${x.between.length - 6} more`)] : []),
+  ];
+  const out: string[] = [];
+  if (x.commit) out.push(`${c.bold(what)} changed in ${c.teal(x.commit.sha.slice(0, 7))} ${c.bold(story?.changed?.title || x.commit.subject)}`, `  ${c.dim(who(x.commit, story?.changed?.pr ?? x.commit.prs[0]))}`);
+  else out.push(`${c.bold(what)} changed by ${c.bold("your uncommitted changes")}`);
+  if (story?.changed) out.push(...quote(story.changed, c));
+  if (x.hunks.length) out.push("", ...x.hunks.slice(0, 4).flatMap((h) => lines(h, c)), ...(x.hunks.length > 4 ? [c.dim(`  … and ${x.hunks.length - 4} more places`)] : []));
+  if (x.proven) {
+    const old = x.results.get(x.tests[0])?.differs[0];
+    const one = x.hunks.length === 1 && x.hunks[0].was.length <= 1 && x.hunks[0].now.length <= 1;
+    const [x0, x1] = x.hunks[0].words || ["", ""];
+    const it = x.hunks.length === 1 && x0 && x1 ? `${c.bold(x0)} back in place of ${c.bold(x1)}` : x.hunks.length === 1 && (x0 || x1) ? (x0 ? `${c.bold(x0)} put back` : `${c.bold(x1)} taken out`) : one ? (x.hunks[0].was.length ? "this line put back" : "this line taken out") : x.hunks.length === 1 ? "this change undone" : "these changes undone";
+    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined ? `it is ${show(old.was)} again` : "it is the way it was"}. ${c.dim("Checked by running it.")}`);
+  }
+  if (story?.before && story.before.commit.sha !== x.commit?.sha) {
+    const b = story.before;
+    out.push("", `  ${c.bold("Why it was that way:")} ${c.teal(b.commit.sha.slice(0, 7))} ${b.title} ${c.dim(who(b.commit, b.pr))}`, ...quote(b, c));
+    if (!b.quote && !b.words) out.push(c.dim("  Nobody wrote down a reason."));
+  }
+  return out;
+}
+
+export function foundLines(f: Found, stories: Map<Cause, Story>, tests: Test[], c: Paint): string[] {
+  const out: string[] = [];
+  for (const x of f.causes) out.push(...cause(x, stories.get(x), tests, c), "");
+  for (const o of f.outside) {
+    const names = o.tests.map((n) => tests.find((t) => t.n === n)!.r.request);
+    out.push(`${c.bold(names.slice(0, 2).join(" and ") + (names.length > 2 ? ` and ${names.length - 2} more` : ""))}: ${o.why}`, ...o.hints.map((h) => `  ${h}`), "");
+  }
+  out.push(c.dim(`${plural(f.commits, "commit")} searched in ${plural(f.ran, "run")}, ${secs(f.ms)}. Your folder was not touched.`));
+  return out;
+}
+
+export function blamed(b: Blamed, t: Test, field: string | undefined, story: Story | undefined, c: Paint): string[] {
+  const it = field ? `${t.r.request} ${field}` : t.r.request;
+  const out = [`${c.bold(it)} is ${show(b.value)}`, ""];
+  if (b.cause) {
+    if (b.before !== undefined && b.before !== b.value) out.push(`It was ${show(b.before)} before.`, "");
+    out.push(...cause(b.cause, story, [t], c));
+  } else if (b.stopped) out.push(`It has been since at least ${c.teal(b.first!.sha.slice(0, 7))} ${b.first!.subject} ${c.dim(who(b.first!))}.`, c.dim(`Older commits don't start with the packages installed now: ${b.stopped.why}`));
+  else out.push(`It has been since the first commit, ${c.teal(b.first!.sha.slice(0, 7))} ${b.first!.subject} ${c.dim(who(b.first!))}.`);
+  out.push("", c.dim(`${plural(b.searched, "commit")} searched in ${plural(b.ran, "run")}, ${secs(b.ms)}.`));
+  return out;
+}
+
+/** GitHub shows these on the changed lines of a pull request. */
+export function annotations(f: Found, stories: Map<Cause, Story>, tests: Test[]): string[] {
+  const esc = (s: string): string => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  return f.causes.flatMap((x) => x.hunks.slice(0, 3).map((h) => {
+    const t = tests.find((y) => y.n === x.tests[0])!, r = x.results.get(t.n)!, b = stories.get(x)?.before;
+    const text = [`${t.r.request}: ${explain(r, 2).join("; ")}`, x.tests.length > 1 ? `${x.tests.length} recorded requests changed.` : "", b?.quote || b?.words ? `Why it was that way: "${clip((b.quote?.text || b.words)!.replace(/\s+/g, " "), 200)}" (${b.commit.author}, ${b.commit.sha.slice(0, 7)})` : ""].filter(Boolean).join("\n");
+    return `::error file=${h.file},line=${Math.max(1, h.at)},title=${esc("This line changes an answer").replace(/,/g, "%2C")}::${esc(text)}`;
+  }));
+}

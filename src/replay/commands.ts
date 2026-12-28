@@ -1,0 +1,207 @@
+// The terminal side of recording and replaying.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { git, repoRoot } from "../core/git";
+import { Memory } from "../core/memory";
+import { accept } from "./accept";
+import { blameAnswer, changedFiles, findCauses, type Cause, type Found } from "./culprit";
+import type { App, Recording } from "./format";
+import { describe, record } from "./record";
+import { annotations, blamed, foundLines, plural, results, summary, type Paint } from "./report";
+import { play, type Played } from "./run";
+import { findFolder, loadApp, loadTests, type Test } from "./store";
+import { tell, type Story } from "./story";
+import { count, explain, verdict } from "./test";
+import { build } from "./workshop";
+
+type Flags = Record<string, string | boolean>;
+const line = (s = ""): void => { process.stdout.write(s + "\n"); };
+
+/** One line that changes in place, and disappears again. */
+function status(): { say(s: string): void; end(): void } {
+  const tty = process.stderr.isTTY;
+  return { say: (s) => { if (tty) process.stderr.write(`\r\x1b[2K\x1b[2m${s}\x1b[0m`); }, end: () => { if (tty) process.stderr.write("\r\x1b[2K"); } };
+}
+
+/** Options before the command are ours; everything from the first other word on is the command to start. */
+export function splitRecord(argv: string[]): { flags: Flags; command: string[] } {
+  const flags: Flags = {};
+  const values = new Set(["with", "build"]);
+  let i = 0;
+  for (; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") { i++; break; }
+    if (!a.startsWith("--")) break;
+    const [k, v] = a.slice(2).split(/=([\s\S]*)/);
+    flags[k] = v !== undefined ? v : values.has(k) ? argv[++i] ?? "" : true;
+  }
+  return { flags, command: argv.slice(i) };
+}
+
+export async function recordCommand(argv: string[], c: Paint): Promise<number> {
+  const { flags, command } = splitRecord(argv);
+  if (!command.length) throw new Error("Usage: ctrlwhy record [--with \"<command that sends requests>\"] [--add] <how you start your app>\n\nFor example:\n  ctrlwhy record node server.js\n  ctrlwhy record npm run dev");
+  const mark = (r: Recording): void => {
+    const s = r.response.status;
+    line(`${s < 400 ? c.teal("●") : c.coral("●")} ${r.request.length > 70 ? r.request.slice(0, 69) + "…" : r.request} ${c.dim(`${s}  ${describe(r)}`)}`);
+  };
+  const res = await record({
+    cwd: process.cwd(), command, build: typeof flags.build === "string" ? flags.build : undefined, with: typeof flags.with === "string" ? flags.with : undefined,
+    add: Boolean(flags.add), assets: Boolean(flags.assets),
+    onListening: (port) => line(c.teal(`\n  Recording http://localhost:${port}`) + c.dim(flags.with ? "" : "  Use your app, then press Ctrl+C.") + "\n"),
+    onRequest: mark,
+    onChecking: (k) => process.stdout.write(c.dim(`\nReplaying ${plural(k, "request")} once, to be sure they repeat… `)),
+  });
+  if (!res.tests.length) {
+    line(c.coral(res.failed?.why || "Nothing was recorded.") + (res.failed ? "\n" + tailOf(res.failed.output, c) : c.dim(" No request reached the app while it was running.")));
+    return 1;
+  }
+  if (res.failed) {
+    line(c.coral("it doesn't start that way.\n") + `\n${res.failed.why}\n${tailOf(res.failed.output, c)}\n\nThe requests are in ${rel(res.dir)}, but can't be replayed yet. ${notYet(res.cannot, c)}`);
+    return 1;
+  }
+  const bad = res.tests.filter((t) => t.r.skip);
+  const good = res.tests.length - bad.length;
+  line(c.teal("done.\n"));
+  line(`${c.teal("✓")} ${c.bold(plural(good, "request"))} in ${rel(res.dir)}${c.dim(res.same ? `, ${plural(res.same, "repeat")} left out` : "")}${c.dim(res.assets ? `, ${plural(res.assets, "file")} (css, js, images) left out` : "")}`);
+  const varies = new Map<string, number>();
+  for (const t of res.tests) for (const v of t.r.varies || []) varies.set(v, (varies.get(v) || 0) + 1);
+  if (varies.size) line(c.dim(`  Different on every run, so not compared: ${[...varies].slice(0, 6).map(([v]) => v).join(", ")}${varies.size > 6 ? ` and ${varies.size - 6} more` : ""}`));
+  for (const t of bad.slice(0, 8)) line(`${c.coral("!")} ${t.r.request} ${c.dim("can't be replayed: " + t.r.skip)}`);
+  if (bad.length > 8) line(c.dim(`  … and ${bad.length - 8} more`));
+  if (res.cannot.length) line(`${c.coral("!")} ${notYet(res.cannot, c)}`);
+  line(c.dim(`\nNext: change something, then run `) + "ctrlwhy test");
+  return 0;
+}
+
+const notYet = (what: string[], c: Paint): string => (what.length ? `Not understood yet: ${what.slice(0, 4).join(", ")}. ${c.dim("Tell us: https://github.com/DhanushKenkiri/ctrlwhy/issues")}` : "");
+const rel = (p: string): string => path.relative(process.cwd(), p).replace(/\\/g, "/") || ".";
+const tailOf = (s: string, c: Paint): string => s.trim().split("\n").slice(-12).map((l) => c.dim("  │ ") + l.slice(0, 200)).join("\n");
+
+interface Project { dir: string; cwd: string; app: App; tests: Test[] }
+function project(): Project {
+  const dir = findFolder(process.cwd());
+  if (!dir) throw new Error("There is no recording here yet. Make one first, for example: ctrlwhy record node server.js");
+  const app = loadApp(dir), tests = loadTests(dir);
+  if (!tests.length) throw new Error(`${dir} holds no requests. Record some: ctrlwhy record ${app.command.join(" ")}`);
+  return { dir, app, tests, cwd: path.dirname(dir) };
+}
+
+/** Requests by number, or by any part of "POST /orders". */
+export function choose(tests: Test[], args: string[]): Test[] {
+  if (!args.length) return tests;
+  const list = tests.filter((t) => args.some((a) => (/^\d+$/.test(a) ? t.n === Number(a) : t.r.request.toLowerCase().includes(a.toLowerCase()))));
+  if (!list.length) throw new Error(`No recorded request matches ${args.map((a) => JSON.stringify(a)).join(" or ")}. There are ${tests.length}, such as "${tests[0].r.request}".`);
+  return list;
+}
+
+/** Runs what is in the folder now. */
+async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promise<Played> {
+  const s = status();
+  if (p.app.build && !flags["no-build"]) {
+    s.say(`Building (${p.app.build})…`);
+    const b = await build(p.app.build, p.cwd);
+    s.end();
+    if (b.code) throw new Error(`The build failed: ${p.app.build}\n${tailOf(b.output, c)}`);
+  }
+  s.say(`Replaying ${plural(chosen.length, "request")}…`);
+  const r = await play(p.cwd, p.dir, p.app, { last: Math.max(...chosen.map((t) => t.n)) });
+  s.end();
+  return r;
+}
+
+export async function testCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
+  const p = project(), chosen = choose(p.tests, args), began = Date.now();
+  const quiet = Boolean(flags.json);
+  const played = await replay(p, flags, chosen, c);
+  const ms = Date.now() - began;
+  if (!played.ok && !played.results.size) {
+    if (quiet) line(JSON.stringify({ ok: false, error: played.why, output: played.output.slice(-4000) }, null, 2));
+    else line(`${c.coral("✗")} ${played.why}\n${tailOf(played.output, c)}`);
+    return 2;
+  }
+  const s = count(chosen, played.results);
+  const failing = chosen.filter((t) => ["changed", "asks"].includes(verdict(played.results.get(t.n), t))).map((t) => t.n);
+  if (!quiet) { for (const l of results(chosen, played, c)) line(l); line(summary(chosen, played, c, ms)); }
+  let found: Found | undefined;
+  const stories = new Map<Cause, Story>();
+  if (failing.length && !flags["no-find"]) {
+    const root = await repoRoot(p.cwd).catch(() => null);
+    if (root && await git(["rev-parse", "HEAD"], root).catch(() => "")) {
+      const st = status();
+      try {
+        found = await findCauses({ root, cwd: p.cwd, dir: p.dir, app: p.app, tests: p.tests, now: played, failing, budget: Number(flags.budget) * 1000 || undefined, onStep: (x) => st.say(`Looking for the commit… ${x}`) });
+        if (found.causes.length) {
+          st.say("Reading why…");
+          const m = await Memory.open(root, { github: flags["no-github"] ? "off" : undefined });
+          for (const x of found.causes) stories.set(x, await tell(m, x).catch((): Story => ({})));
+        }
+      } finally { st.end(); }
+    }
+  }
+  if (quiet) { line(JSON.stringify(asJson(chosen, played, s, found, stories), null, 2)); return failing.length ? 1 : 0; }
+  if (found) {
+    line();
+    for (const l of foundLines(found, stories, p.tests, c)) line(l);
+    if (flags.format === "github") for (const l of annotations(found, stories, p.tests)) line(l);
+  }
+  if (failing.length) line(c.dim("If the new answer is right: ") + "ctrlwhy accept");
+  if (flags.format === "github" && process.env.GITHUB_STEP_SUMMARY) {
+    const plain: Paint = { teal: (x) => x, coral: (x) => x, dim: (x) => x, bold: (x) => x };
+    const text = [...results(chosen, played, plain), summary(chosen, played, plain, ms), "", ...(found ? foundLines(found, stories, p.tests, plain) : [])].join("\n");
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Ctrl+Why\n\n\`\`\`diff\n${text}\n\`\`\`\n\n`, "utf8");
+  }
+  return failing.length ? 1 : 0;
+}
+
+function asJson(tests: Test[], p: Played, s: ReturnType<typeof count>, f: Found | undefined, stories: Map<Cause, Story>): unknown {
+  const name = (n: number): string => tests.find((t) => t.n === n)?.r.request || String(n);
+  const told = (t: Story["before"]): unknown => t && { commit: t.commit.sha, title: t.title, author: t.commit.author, at: t.commit.at, pr: t.pr, url: t.url, quote: t.quote?.text || t.words };
+  return {
+    ok: !s.changed && !s.asks, ...s,
+    requests: tests.map((t) => { const r = p.results.get(t.n), v = verdict(r, t); return { n: t.n, request: t.r.request, verdict: v, ...(v === "same" || v === "skipped" || !r ? {} : { differs: r.differs, calls: { missing: r.seen.missing, extra: r.seen.extra, changed: r.seen.changed, unknown: r.seen.unknown }, error: r.error }) }; }),
+    causes: f?.causes.map((x) => ({
+      requests: x.tests.map(name), uncommitted: x.commit || x.between ? undefined : true, commit: x.commit?.sha, title: x.commit?.subject, author: x.commit?.author, at: x.commit?.at,
+      between: x.between?.map((m) => m.sha), proven: x.proven, lines: x.hunks.map((h) => ({ file: h.file, line: h.at, was: h.was, now: h.now, words: h.words })), why: told(stories.get(x)?.changed), whyBefore: told(stories.get(x)?.before),
+    })),
+    outside: f?.outside.map((o) => ({ requests: o.tests.map(name), why: o.why, hints: o.hints })),
+    searched: f && { commits: f.commits, runs: f.ran, ms: f.ms },
+  };
+}
+
+export async function acceptCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
+  const p = project(), chosen = choose(p.tests, args);
+  const played = await replay(p, flags, chosen, c);
+  if (!played.ok && !played.results.size) { line(`${c.coral("✗")} ${played.why}\n${tailOf(played.output, c)}`); return 2; }
+  const root = await repoRoot(p.cwd).catch(() => null);
+  const clean = root ? !(await changedFiles(root)).length : false;
+  const said = new Map(chosen.map((t) => [t.n, played.results.get(t.n) ? explain(played.results.get(t.n)!, 3) : []]));
+  const res = await accept(p.cwd, p.dir, p.app, chosen, played.results, { commit: clean ? (await git(["rev-parse", "HEAD"], root!)).trim() : undefined, why: typeof flags.why === "string" ? flags.why : undefined });
+  for (const t of res.done) { line(`${c.teal("✓")} ${c.bold(t.r.request)}`); for (const l of said.get(t.n)!) line(`    ${l}`); }
+  for (const x of res.cannot) line(`${c.coral("✗")} ${c.bold(x.test.r.request)}\n    ${x.why}`);
+  if (!res.done.length && !res.cannot.length) line("Nothing to accept: every answer is the recorded one.");
+  else if (res.done.length) line(c.dim(`\nCommit ${rel(p.dir)} together with your change.${flags.why ? "" : ' Next time, say why: ctrlwhy accept --why "…"'}`));
+  return res.cannot.length ? 1 : 0;
+}
+
+export const isRequest = (s: string): boolean => /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//i.test(s);
+
+/** `ctrlwhy why "POST /orders" total`: since when, by whom and why is that the answer? */
+export async function whyAnswerCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
+  const p = project();
+  const t = choose(p.tests, [args[0]]).filter((x) => !x.r.skip)[0];
+  if (!t) throw new Error(`${args[0]} can't be replayed.`);
+  const root = await repoRoot(p.cwd);
+  const st = status();
+  try {
+    const field = args[1]?.replace(/^body\./, "");
+    const none: Played = { results: new Map(), ok: false, output: "", ms: 0 };
+    const b = await blameAnswer({ root, cwd: p.cwd, dir: p.dir, app: p.app, tests: p.tests, now: none, failing: [t.n], budget: Number(flags.budget) * 1000 || undefined, onStep: (x) => st.say(`Looking for the commit… ${x}`) }, t.n, field);
+    let story: Story | undefined;
+    if (b.cause) story = await tell(await Memory.open(root, { github: flags["no-github"] ? "off" : undefined }), b.cause).catch(() => undefined);
+    st.end();
+    if (flags.json) line(JSON.stringify(b, (k, v: unknown) => (v instanceof Map ? undefined : v), 2));
+    else for (const l of blamed(b, t, field, story, c)) line(l);
+    return 0;
+  } finally { st.end(); }
+}

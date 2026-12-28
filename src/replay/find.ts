@@ -1,0 +1,151 @@
+// Which recorded answer belongs to what the app asks now?
+import type { Call, Json, Recording } from "./format";
+import { Pairs, Same, type Difference } from "./same";
+
+export interface Asked { to: string; ask: string; with?: Json }
+export interface Changed { was: Asked; now: Asked; differs: Difference[] }
+
+/** What a replayed request did besides answering. */
+export interface Seen {
+  calls: number;
+  missing: Asked[];     // recorded, and no longer asked
+  extra: Asked[];       // asked more often than recorded
+  changed: Changed[];   // the closest recorded call, answered with what that one got
+  unknown: Asked[];     // nothing like it in the recording
+}
+
+const READS: Record<string, RegExp> = {
+  sql: /^\s*(?:\/\*[\s\S]*?\*\/\s*)?(?:select|show|explain|values|table|set|describe|desc|with(?![\s\S]*\b(?:insert\s+into|update\s+\S+\s+set|delete\s+from)\b))\b(?![\s\S]*\binto\s+outfile\b)/i,
+  redis: /^(?:GET|MGET|HGET|HMGET|HGETALL|HKEYS|HVALS|HLEN|HEXISTS|EXISTS|TTL|PTTL|TYPE|STRLEN|GETRANGE|KEYS|SCAN|HSCAN|SSCAN|ZSCAN|SMEMBERS|SISMEMBER|SMISMEMBER|SCARD|LRANGE|LLEN|LINDEX|ZRANGE\w*|ZREVRANGE\w*|ZSCORE|ZMSCORE|ZCARD|ZCOUNT|ZRANK|ZREVRANK|XRANGE|XREVRANGE|XLEN|XINFO\b.*|XREAD|PING|DBSIZE|TIME|SCRIPT EXISTS|SCRIPT LOAD|JSON\.GET|JSON\.MGET|FT\.SEARCH)$/i,
+  http: /^(?:GET|HEAD|OPTIONS) /,
+  mongodb: /^(?:find|aggregate|count|distinct|getMore|listCollections|listIndexes|hello|ping|killCursors|explain)\b/,
+};
+
+/** A call that changes something out there. Those matter even when the answer to the user stays the same. */
+export function writes(c: Asked): boolean {
+  const kind = c.to === "postgres" || c.to === "mysql" ? "sql" : c.to;
+  if (kind === "mongodb" && /^aggregate\b/.test(c.ask) && /\$(?:out|merge)"/.test(JSON.stringify(c.with ?? null))) return true;
+  return READS[kind] ? !READS[kind].test(c.ask) : true;
+}
+
+const squeeze = (s: string): string => s.replace(/\s+/g, " ").trim();
+const bag = (s: string): string[] => squeeze(s).toLowerCase().match(/[a-z_][\w.]*|\d+|[^\s\w]/g) || [];
+
+/** How alike two statements are, 0 to 1. */
+export function alike(a: string, b: string): number {
+  if (a === b) return 1;
+  const x = bag(a), y = bag(b);
+  if (!x.length || !y.length) return 0;
+  const left = new Map<string, number>();
+  for (const w of x) left.set(w, (left.get(w) || 0) + 1);
+  let hit = 0;
+  for (const w of y) { const n = left.get(w) || 0; if (n) { hit++; left.set(w, n - 1); } }
+  return (2 * hit) / (x.length + y.length);
+}
+
+const thing = (c: Asked): string => {
+  if (c.to === "http") return c.ask.split("?")[0];
+  if (c.to === "postgres" || c.to === "mysql") {
+    const s = squeeze(c.ask).toLowerCase();
+    return `${s.split(" ")[0]} ${s.match(/\b(?:from|into|update|table)\s+(?:only\s+)?["`]?([\w."`]+)/)?.[1] || ""}`.replace(/["`]/g, "");
+  }
+  if (c.to === "mongodb") return c.ask;
+  return `${c.ask} ${Array.isArray(c.with) ? String(c.with[0]).split(":")[0] : ""}`;
+};
+
+export class Finder {
+  private used: boolean[];
+  readonly seen: Seen = { calls: 0, missing: [], extra: [], changed: [], unknown: [] };
+
+  constructor(readonly calls: Call[], readonly same: Same, private boot?: Finder) {
+    this.used = calls.map(() => false);
+  }
+
+  find(to: string, ask: string, args: Json | undefined): Call | undefined {
+    this.seen.calls++;
+    const list = this.calls;
+    const free = (i: number): boolean => !this.used[i];
+    const use = (i: number): Call => { this.used[i] = true; return this.answer(list[i]); };
+    const text = (c: Call): boolean => c.to === to && (c.ask === ask || this.same.pairs.toNow(c.ask) === ask);
+    const json = JSON.stringify(args);
+    let i = list.findIndex((c, n) => free(n) && text(c) && JSON.stringify(this.same.pairs.deep(c.with)) === json);
+    if (i >= 0) return use(i);
+    i = list.findIndex((c, n) => free(n) && text(c) && this.tries(c.with, args));
+    if (i >= 0) return use(i);
+    const flat = squeeze(ask);
+    i = list.findIndex((c, n) => free(n) && c.to === to && this.same.text(squeeze(c.ask), flat) && this.tries(c.with, args));
+    if (i >= 0) return use(i);
+    // Asked before with the same words: the answer is known, but it is one call more than there was.
+    i = list.findIndex((c) => text(c) && this.tries(c.with, args));
+    if (i >= 0) { this.seen.extra.push({ to, ask, with: args }); return this.answer(list[i]); }
+    const old = this.boot?.known(to, ask, args);
+    if (old) return old;
+    // Something close: the app asks for it differently now. It gets the old answer, and the change is reported.
+    const what = thing({ to, ask, with: args });
+    let best = -1, top = 0.55;
+    list.forEach((c, n) => {
+      if (!free(n) || c.to !== to || thing(c) !== what) return;
+      const s = 0.8 * alike(c.ask, ask) + 0.2 * alike(JSON.stringify(c.with ?? ""), json ?? "");
+      if (s > top) { top = s; best = n; }
+    });
+    if (best >= 0) {
+      const c = list[best];
+      const differs = this.same.compare({ ask: squeeze(c.ask), ...(c.with === undefined ? {} : { with: c.with }) }, { ask: flat, ...(args === undefined ? {} : { with: args }) });
+      this.seen.changed.push({ was: bare(c), now: { to, ask, with: args }, differs });
+      return use(best);
+    }
+    this.seen.unknown.push({ to, ask, with: args });
+    return undefined;
+  }
+
+  /** The first call that says the same, used or not, without counting anything. */
+  known(to: string, ask: string, args: Json | undefined): Call | undefined {
+    const json = JSON.stringify(args);
+    const c = this.calls.find((x) => x.to === to && x.ask === ask && JSON.stringify(x.with) === json)
+      || this.calls.find((x) => x.to === to && squeeze(x.ask) === squeeze(ask) && this.tries(x.with, args));
+    return c && this.answer(c);
+  }
+
+  peek(to: string, ask: string): Call | undefined {
+    const c = this.calls.find((x) => x.to === to && (x.ask === ask || squeeze(x.ask) === squeeze(ask))) || this.boot?.peek(to, ask);
+    if (c) return c;
+    const what = thing({ to, ask });
+    let best: Call | undefined, top = 0.6;
+    for (const x of to === "redis" ? [] : this.calls) if (x.to === to && thing(x) === what) { const s = alike(x.ask, ask); if (s > top) { top = s; best = x; } }
+    return best;
+  }
+
+  finish(): Seen {
+    this.calls.forEach((c, i) => { if (!this.used[i]) this.seen.missing.push(bare(c)); });
+    return this.seen;
+  }
+
+  left(): number { return this.used.filter((u) => !u).length; }
+
+  private answer(c: Call): Call { return { ...c, answer: this.same.pairs.deep(c.answer) }; }
+
+  /** Equal but for made-up values. Pairs found on the way only stay when everything fits. */
+  private tries(was: Json | undefined, now: Json | undefined): boolean {
+    if (was === undefined && now === undefined) return true;
+    const p = this.same.pairs;
+    const a = new Map(p.now), b = new Map(p.was);
+    if (!this.same.compare(was, now, "", [], 1).length) return true;
+    p.now.clear(); a.forEach((v, k) => p.now.set(k, v));
+    p.was.clear(); b.forEach((v, k) => p.was.set(k, v));
+    return false;
+  }
+}
+
+const bare = (c: Call): Asked => ({ to: c.to, ask: c.ask, with: c.with });
+
+/** Everything the app was given while it answered this request. */
+export function given(r: Recording, pairs: Pairs, slack: number): Same {
+  const s = new Same(pairs, slack);
+  s.know(r.request);
+  s.know(r.headers);
+  s.know(r.body);
+  // An id the app made up and stored comes back in the answer. It is still the app's own.
+  const own = new Set<string>();
+  for (const c of r.calls) { s.notGiven([c.ask, c.with ?? null], own); s.know(c.answer, own); }
+  return s;
+}

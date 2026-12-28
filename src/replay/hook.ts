@@ -1,0 +1,439 @@
+// Runs inside the app, loaded with `node --require` before any of its own code. While recording it listens to the
+// requests that come in and to every connection that goes out. While replaying it answers those connections itself,
+// so there is no database, no network and no waiting. Nothing in the app's code changes.
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import * as fs from "node:fs";
+import * as nodeHttp from "node:http";
+import * as https from "node:https";
+import * as net from "node:net";
+import * as path from "node:path";
+import { packBody, unpackBody, type Answer, type App, type Call, type Json, type Obj, type Recording } from "./format";
+import { Finder, given, type Asked, type Seen } from "./find";
+import { Pairs, Same, type Difference } from "./same";
+import { WIRES } from "./wire/all";
+import type { Actor, Context, Listener, Stage, Wire } from "./wire/wire";
+
+export interface Result {
+  t: "result"; n: number; answer: Answer | null; differs: Difference[]; seen: Seen; ms: number; error?: string;
+  /** What to write down if this is the right answer from now on, with the recording's own ids and times in it. */
+  keep?: { answer: Answer; asks: Asked[] };
+}
+
+// The object the app gets from require("tls"), not a copy of it: its connect() is replaced below.
+const tls = require("node:tls") as typeof import("node:tls");
+const { syncBuiltinESMExports } = require("node:module") as { syncBuiltinESMExports(): void };
+
+const mode = process.env.CTRLWHY_HOOK as "record" | "replay" | undefined;
+const out = process.env.CTRLWHY_OUT || "";
+const HEADER = "x-ctrlwhy-request";
+
+interface Ctx { n: number; at: number; shift: number; finder?: Finder; idle?: () => void }
+
+const flights = new AsyncLocalStorage<Ctx>();
+const realNow = Date.now.bind(Date);
+const realConnect = net.Socket.prototype.connect;
+const realTls = tls.connect;
+
+// ---------------------------------------------------------------- telling the command line
+
+let queue: string[] | null = [];
+function say(o: object): void {
+  const line = JSON.stringify(o) + "\n";
+  if (queue) queue.push(line);           // npm and other helpers load this file too; only a process that serves matters
+  else fs.appendFileSync(out, line);
+}
+function serving(): void {
+  if (!queue) return;
+  const q = queue;
+  queue = null;
+  if (q.length) fs.appendFileSync(out, q.join(""));
+}
+
+// ---------------------------------------------------------------- requests coming in
+
+const RAW = Symbol("ctrlwhy");
+let count = 0;
+
+function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean, args: unknown[]): boolean {
+  const [event, req, res] = args as [string, nodeHttp.IncomingMessage & { [RAW]?: true }, nodeHttp.ServerResponse];
+  if (event === "listening") { listening(this); return original.apply(this, args); }
+  if (event === "upgrade" && mode === "record") say({ t: "cannot", what: "WebSocket connections" });
+  if (event !== "request" || !req || req[RAW]) return original.apply(this, args);
+  req[RAW] = true;
+  let ctx: Ctx;
+  if (mode === "replay") {
+    const n = Number(req.headers[HEADER]);
+    if (!current || !(n >= 0)) return original.apply(this, args);
+    delete req.headers[HEADER];
+    const i = req.rawHeaders.findIndex((h, k) => k % 2 === 0 && h.toLowerCase() === HEADER);
+    if (i >= 0) req.rawHeaders.splice(i, 2);
+    ctx = current;
+  } else ctx = { n: ++count, at: realNow(), shift: 0 };
+
+  const got: Buffer[] = [], sent: Buffer[] = [];
+  const push = req.push;
+  req.push = function (this: nodeHttp.IncomingMessage, chunk: unknown, enc?: BufferEncoding) {
+    if (chunk) got.push(typeof chunk === "string" ? Buffer.from(chunk, enc) : Buffer.from(chunk as Buffer));
+    return push.call(this, chunk, enc);
+  } as typeof req.push;
+  const keep = (chunk: unknown, enc: unknown): void => {
+    if (typeof chunk === "string") sent.push(Buffer.from(chunk, typeof enc === "string" ? enc as BufferEncoding : "utf8"));
+    else if (chunk instanceof Uint8Array) sent.push(Buffer.from(chunk));
+  };
+  const { write, end } = res;
+  res.write = function (this: nodeHttp.ServerResponse, ...a: unknown[]) { keep(a[0], a[1]); return (write as (...x: unknown[]) => boolean).apply(this, a); } as typeof res.write;
+  let ended = false;
+  res.end = function (this: nodeHttp.ServerResponse, ...a: unknown[]) {
+    if (!ended) { ended = true; keep(a[0], a[1]); }
+    return (end as (...x: unknown[]) => nodeHttp.ServerResponse).apply(this, a);
+  } as typeof res.end;
+  const url = req.url || "/", method = req.method || "GET";
+  res.once("finish", () => {
+    const { status, headers } = readHead(res);
+    const answer: Answer = { status, headers, body: packBody(Buffer.concat(sent), String(headers["content-type"] || ""), String(headers["content-encoding"] || "")) };
+    if (mode === "replay") { answered?.(answer); return; }
+    const { connection: _c, "content-length": _l, "transfer-encoding": _t, "keep-alive": _k, ...head } = req.headers;
+    say({
+      t: "exchange", n: ctx.n, request: `${method} ${url}`, headers: head, body: packBody(Buffer.concat(got), String(req.headers["content-type"] || "")),
+      response: answer, at: new Date(ctx.at).toISOString(), took: realNow() - ctx.at, port: (req.socket.address() as net.AddressInfo).port,
+    });
+  });
+  if (mode === "record") res.once("close", () => { if (!res.writableFinished) say({ t: "cut", n: ctx.n, request: `${method} ${url}` }); });
+  return flights.run(ctx, () => original.apply(this, args));
+}
+
+/** The status and headers as they went out, whichever way the app set them. */
+function readHead(res: nodeHttp.ServerResponse): { status: number; headers: Obj } {
+  const text = String((res as unknown as { _header?: string })._header || "");
+  const lines = text.split("\r\n");
+  const headers: Obj = {};
+  for (const l of lines.slice(1)) {
+    const i = l.indexOf(":");
+    if (i <= 0) continue;
+    const k = l.slice(0, i).toLowerCase(), v = l.slice(i + 1).trim();
+    if (k === "set-cookie") (headers[k] ||= [] as Json[]) && (headers[k] as Json[]).push(v);
+    else headers[k] = k in headers ? `${String(headers[k])}, ${v}` : v;
+  }
+  return { status: res.statusCode, headers };
+}
+
+for (const S of [nodeHttp.Server, https.Server]) {
+  const original = S.prototype.emit as (...a: unknown[]) => boolean;
+  S.prototype.emit = function (this: nodeHttp.Server, ...args: unknown[]) { return incoming.call(this, original, args); } as typeof S.prototype.emit;
+}
+
+// ---------------------------------------------------------------- the clock, while replaying
+
+/** The app sees the time at which the request was recorded, so a login token from last month is still valid. */
+function turnBackTheClock(base: number): void {
+  const Real = Date;
+  const now = (): number => realNow() + (flights.getStore()?.shift ?? base);
+  const Clock = function (this: unknown, ...a: unknown[]): unknown {
+    if (!new.target) return new Real(now()).toString();
+    return Reflect.construct(Real, a.length ? a : [now()], (new.target as unknown) === Clock ? Real : new.target);
+  } as unknown as DateConstructor;
+  Object.defineProperties(Clock, { name: { value: "Date" }, length: { value: 7 }, prototype: { value: Real.prototype, writable: false } });
+  Clock.now = now;
+  Clock.parse = Real.parse;
+  Clock.UTC = Real.UTC;
+  Real.prototype.constructor = Clock;
+  Object.setPrototypeOf(Clock, Real);
+  globalThis.Date = Clock;
+}
+
+// ---------------------------------------------------------------- connections going out
+
+const hostOf = (o: { host?: string; port?: number | string; path?: string }): string => (o.path ? o.path : `${o.host || "localhost"}:${o.port}`);
+const isDatabaseSocket = (p: string): boolean => /\.s\.PGSQL\.\d+$|mysqld?\.sock$|redis[\w.-]*\.sock$|mongodb-\d+\.sock$/.test(p);
+
+/** The options of any of the ways to call connect(). Node wraps them in an array when it calls itself. */
+function optionsOf(args: unknown[]): net.TcpNetConnectOpts & { path?: string } {
+  let a = args;
+  if (Array.isArray(a[0])) a = a[0] as unknown[];
+  const [x, y] = a;
+  if (x && typeof x === "object") return x as net.TcpNetConnectOpts;
+  if (typeof x === "string" && !/^\d+$/.test(x)) return { path: x } as never;
+  return { port: Number(x), host: typeof y === "string" ? y : "localhost" };
+}
+
+const TAP = Symbol("ctrlwhy.tap");
+interface Tap { host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
+type Tapped = net.Socket & { [TAP]?: Tap; [ACT]?: Acting; encrypted?: boolean };
+
+function attach(sock: Tapped, tap: Tap): void {
+  sock[TAP] = tap;
+  const secure = Boolean(sock.encrypted);
+  const heard = {
+    call: (ctx: Context, call: Call) => say({ t: "call", n: (ctx as Ctx | undefined)?.n || 0, call }),
+    hello: (info: Json) => say({ t: "hello", host: tap.host, is: tap.wire!.name, info }),
+    cannot: (what: string) => say({ t: "cannot", what }),
+  };
+  const choose = (wire: Wire | undefined): void => {
+    if (!wire) { tap.off = true; tap.early = []; say({ t: "cannot", what: `what it says to ${tap.host}` }); return; }
+    tap.wire = wire;
+    tap.listener = wire.listen(heard, tap.host, secure);
+    say({ t: "service", host: tap.host, is: wire.name });
+    for (const [side, b, c] of tap.early) if (side === 0) tap.listener.client(b, c); else tap.listener.server(b);
+    tap.early = [];
+  };
+  const hear = (side: 0 | 1, b: Buffer): void => {
+    if (tap.off || sock[TAP] !== tap || !b.length) return;
+    try {
+      const ctx = flights.getStore();
+      if (!tap.listener) {
+        tap.early.push([side, Buffer.from(b), ctx]);
+        const port = Number(tap.host.split(":").pop());
+        const first = tap.early[0];
+        if (first[0] === 1) choose(WIRES.find((w) => w.greets && w.starts(first[1])));
+        else choose(WIRES.find((w) => !w.greets && w.ports.includes(port) && w.starts(first[1])) || WIRES.find((w) => !w.greets && w.starts(first[1])));
+        return;
+      }
+      if (side === 0) tap.listener.client(Buffer.from(b), ctx); else tap.listener.server(Buffer.from(b));
+    } catch (e) {
+      tap.off = true;                    // reading along must never hurt the app
+      say({ t: "cannot", what: `a message to ${tap.host} (${(e as Error).message})` });
+    }
+  };
+  const bytes = (c: unknown, enc: unknown): Buffer => (typeof c === "string" ? Buffer.from(c, typeof enc === "string" ? enc as BufferEncoding : "utf8") : c instanceof Uint8Array ? Buffer.from(c.buffer, c.byteOffset, c.byteLength) : Buffer.alloc(0));
+  const { push, end } = sock;
+  const write = net.Socket.prototype.write;
+  sock.write = function (this: net.Socket, ...a: unknown[]) { hear(0, bytes(a[0], a[1])); return (write as (...x: unknown[]) => boolean).apply(this, a); } as typeof sock.write;
+  sock.end = function (this: net.Socket, ...a: unknown[]) { if (a[0] && typeof a[0] !== "function") hear(0, bytes(a[0], a[1])); return (end as (...x: unknown[]) => net.Socket).apply(this, a); } as typeof sock.end;
+  sock.push = function (this: net.Socket, c: unknown, enc?: BufferEncoding) { if (c) hear(1, bytes(c, enc)); return push.call(this, c, enc); } as typeof sock.push;
+  sock.once("close", () => { if (sock[TAP] === tap) { try { tap.listener?.close(); } catch { /* it was cut short */ } } });
+}
+
+function listenIn(): void {
+  net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
+    const o = optionsOf(args);
+    const r = (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+    if (!o.path || isDatabaseSocket(o.path)) attach(this, { host: hostOf(o as never), early: [] });
+    return r;
+  } as typeof net.Socket.prototype.connect;
+  // Postgres and MySQL start in the clear and then wrap the same connection in TLS.
+  (tls as { connect: unknown }).connect = function (...args: unknown[]) {
+    const s = (realTls as (...a: unknown[]) => Tapped)(...args);
+    const under = (args[0] as { socket?: Tapped } | undefined)?.socket;
+    const tap = under?.[TAP];
+    if (under && tap) { under[TAP] = undefined; attach(s, tap.listener ? { ...tap } : { host: tap.host, early: [] }); }
+    return s;
+  };
+}
+
+const ACT = Symbol("ctrlwhy.act");
+interface Acting { actor?: Actor; stage: Stage; to: Tapped; wire?: Wire }
+
+/** A socket that is connected to nobody: what the app writes is answered from the recording. */
+function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): void {
+  const inContext = new AsyncResource("CTRLWHY");
+  const acting: Acting = shared || { to: sock, stage: undefined as never };
+  acting.to = sock;
+  sock[ACT] = acting;
+  let open = false;
+  const waiting: Buffer[] = [];
+  const deliver = (b: Buffer): void => { setImmediate(() => inContext.runInAsyncScope(() => { if (!acting.to.destroyed) acting.to.push(b); })); };
+  if (!shared) {
+    acting.stage = {
+      send: (b) => { if (open || acting.to !== sock) deliver(b); else waiting.push(b); },
+      end: () => { setImmediate(() => { if (!acting.to.destroyed) acting.to.push(null); }); },
+      hello: app.services[host]?.hello ?? Object.values(app.services).find((s) => s.is === acting.wire?.name)?.hello ?? null,
+      host, secure,
+      find: (ctx, to, ask, args) => finderOf(ctx).find(to, ask, args),
+      peek: (ctx, to, ask) => finderOf(ctx).peek(to, ask),
+    };
+  }
+  const start = (first?: Buffer): boolean => {
+    const known = app.services[host]?.is;
+    const port = Number(host.split(":").pop());
+    acting.wire = first ? WIRES.find((w) => !w.greets && w.name === known && w.starts(first)) || WIRES.find((w) => !w.greets && w.starts(first))
+      : WIRES.find((w) => w.greets && (w.name === known || (!known && w.ports.includes(port))));
+    if (!acting.wire) return false;
+    acting.stage.hello = app.services[host]?.hello ?? Object.values(app.services).find((s) => s.is === acting.wire!.name)?.hello ?? null;
+    acting.actor = acting.wire.act(acting.stage);
+    return true;
+  };
+  const raw = sock as unknown as Record<string, unknown>;
+  Object.assign(raw, {
+    connecting: true,
+    _write(chunk: Buffer | string, enc: BufferEncoding, cb: (e?: Error) => void) {
+      const b = typeof chunk === "string" ? Buffer.from(chunk, enc) : chunk;
+      if (!acting.actor && !start(b)) { cb(Object.assign(new Error(`${host} is not in the Ctrl+Why recording`), { code: "ECONNRESET" })); return; }
+      const ctx = flights.getStore();
+      try { acting.actor!.client(b, ctx); } catch (e) { cb(e as Error); return; }
+      cb();
+    },
+    _writev: null,
+    _read() { /* answers arrive by themselves */ },
+    _final(cb: () => void) { cb(); setImmediate(() => { if (!sock.destroyed && !sock.readableEnded) sock.push(null); }); },
+    setKeepAlive() { return sock; }, setNoDelay() { return sock; }, ref() { return sock; }, unref() { return sock; },
+    address() { return { address: "127.0.0.1", family: "IPv4", port: 40000 }; },
+  });
+  const at = host.match(/^(.*):(\d+)$/);
+  for (const [k, v] of Object.entries({ remoteAddress: "127.0.0.1", remoteFamily: "IPv4", remotePort: at ? Number(at[2]) : undefined, localAddress: "127.0.0.1", localPort: 40000, readyState: "open", pending: false })) {
+    Object.defineProperty(sock, k, { value: v, configurable: true });
+  }
+  if (secure) Object.assign(raw, {
+    encrypted: true, authorized: true, authorizationError: null, alpnProtocol: false, servername: host.split(":")[0],
+    getPeerCertificate: () => ({ subject: { CN: host.split(":")[0] }, subjectaltname: `DNS:${host.split(":")[0]}` }), getCipher: () => ({ name: "TLS_AES_256_GCM_SHA384", version: "TLSv1.3" }), getProtocol: () => "TLSv1.3",
+    getSession: () => undefined, isSessionReused: () => false, setServername() { /* nobody to tell */ }, getFinished: () => undefined, getPeerFinished: () => undefined, exportKeyingMaterial: (n: number) => Buffer.alloc(n), setMaxSendFragment: () => true,
+  });
+  setImmediate(() => inContext.runInAsyncScope(() => {
+    if (sock.destroyed) return;
+    raw.connecting = false;
+    open = true;
+    sock.emit("connect");
+    sock.emit("ready");
+    if (secure) { sock.emit("secureConnect"); sock.emit("secure"); }
+    for (const b of waiting.splice(0)) deliver(b);
+    if (!acting.actor && !shared && (app.services[host] ? WIRES.find((w) => w.name === app.services[host].is)?.greets : WIRES.some((w) => w.greets && w.ports.includes(Number(host.split(":").pop()))))) start();
+  }));
+}
+
+function playAll(): void {
+  net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
+    const o = optionsOf(args);
+    if (o.path && !isDatabaseSocket(o.path)) return (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+    const list = Array.isArray(args[0]) ? args[0] as unknown[] : args;
+    const cb = list.find((x) => typeof x === "function") as (() => void) | undefined;
+    if (cb) this.once("connect", cb);
+    pretend(this, hostOf(o as never), false);
+    return this;
+  } as typeof net.Socket.prototype.connect;
+  (tls as { connect: unknown }).connect = function (...args: unknown[]) {
+    const o = optionsOf(args) as net.TcpNetConnectOpts & { socket?: Tapped; path?: string };
+    const more = args.find((x, i) => i > 0 && x && typeof x === "object") as object | undefined;
+    const all = { ...o, ...more } as typeof o;
+    const cb = args.find((x) => typeof x === "function") as (() => void) | undefined;
+    const s = new net.Socket() as Tapped;
+    if (cb) s.once("secureConnect", cb);
+    const under = all.socket;
+    pretend(s, under?.[ACT]?.stage.host || hostOf(all as never), true, under?.[ACT]);
+    return s;
+  };
+  // Metrics and logs sent over UDP go nowhere.
+  const dgram = require("node:dgram") as typeof import("node:dgram");
+  dgram.Socket.prototype.send = function (...a: unknown[]) { const cb = a[a.length - 1]; if (typeof cb === "function") process.nextTick(cb, null, 0); } as typeof dgram.Socket.prototype.send;
+  // Every port the app asks for becomes a free one, so a replay never fights with the app you have running.
+  const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
+  net.Server.prototype.listen = function (this: net.Server & { [ASKED]?: number }, ...a: unknown[]) {
+    const x = a[0];
+    if (typeof x === "number" || (typeof x === "string" && /^\d+$/.test(x))) { this[ASKED] = Number(x); a[0] = 0; }
+    else if (x && typeof x === "object" && "port" in x && (x as { port?: unknown }).port !== undefined) { this[ASKED] = Number((x as { port: unknown }).port); a[0] = { ...x, port: 0 }; }
+    return listen.apply(this, a);
+  } as typeof net.Server.prototype.listen;
+}
+const ASKED = Symbol("ctrlwhy.port");
+
+// ---------------------------------------------------------------- replaying
+
+let app: App = { command: [], cwd: ".", node: "", tz: "", at: "", ports: [], services: {}, version: 1 };
+let tests: Array<{ n: number; r: Recording }> = [];
+let boot: Finder;
+let current: Ctx | null = null;
+let answered: ((a: Answer) => void) | null = null;
+const open = new Map<number, { port: number; secure: boolean }>();
+let started = false;
+
+const finderOf = (ctx: Context): Finder => (ctx as Ctx | undefined)?.finder || (current?.finder && !flights.getStore() ? current.finder : boot);
+
+function listening(server: nodeHttp.Server): void {
+  const a = server.address();
+  if (!a || typeof a === "string") return;
+  serving();
+  const asked = (server as unknown as { [ASKED]?: number })[ASKED] || a.port;
+  say({ t: "listening", port: asked });
+  if (mode !== "replay") return;
+  open.set(asked, { port: a.port, secure: server instanceof https.Server });
+  const want = new Set(tests.map((t) => t.r.port).filter((p) => p !== undefined));
+  if (!started && ([...want].every((p) => open.has(p!)) || open.size >= want.size)) { started = true; setTimeout(() => { void drive(); }, 30); }
+}
+
+async function drive(): Promise<void> {
+  const pairs = new Pairs();
+  for (const { n, r } of tests) say(await one(n, r, pairs));
+  say({ t: "end", boot: boot.seen });
+}
+
+const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
+const LIMIT = Number(process.env.CTRLWHY_LIMIT) || 10_000;
+
+async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
+  const began = realNow();
+  const same = given(r, pairs, r.took + 1500);
+  const finder = new Finder(r.calls, same, boot);
+  current = { n, at: began, shift: Date.parse(r.at) - began, finder };
+  const [method, url] = r.request.split(/ ([\s\S]*)/);
+  const door = open.get(r.port!) || [...open.values()][0];
+  const body = unpackBody(pairs.deep(r.body));
+  const headers = { ...(pairs.deep(r.headers) as nodeHttp.OutgoingHttpHeaders), [HEADER]: String(n), connection: "close", ...(body.length || r.body !== undefined ? { "content-length": String(body.length) } : {}) };
+  let answer: Answer | null = null, error: string | undefined, code: number | undefined;
+  try {
+    answer = await new Promise<Answer>((ok, no) => {
+      answered = ok;
+      const timer = setTimeout(() => no(new Error(`No answer within ${LIMIT / 1000} s`)), LIMIT + r.took);
+      const q = (door.secure ? https : nodeHttp).request({
+        method, path: pairs.toNow(url), headers,
+        createConnection: () => {
+          const s = new net.Socket();
+          (realConnect as (...a: unknown[]) => net.Socket).call(s, { port: door.port, host: "127.0.0.1" });
+          return door.secure ? realTls({ socket: s, rejectUnauthorized: false }) : s;
+        },
+      }, (res) => { code = res.statusCode; res.on("error", () => {}); res.resume(); });
+      q.on("error", (e) => { setTimeout(() => no(e), 50); });
+      q.on("close", () => setTimeout(() => { clearTimeout(timer); no(new Error(`The app's web server turned the request away${code ? ` with ${code}` : ""}`)); }, 50));
+      q.end(body);
+    });
+    // What the app does after answering belongs to the request too.
+    for (let i = 0; i < 40 && finder.left(); i++) await wait(i < 5 ? 1 : 5);
+  } catch (e) { error = (e as Error).message; }
+  answered = null;
+  const was = clean(r.response, r.varies), now = answer ? clean(answer, r.varies) : null;
+  const differs = now ? same.compare(was as unknown as Json, now as unknown as Json) : [];
+  current = null;
+  const seen = finder.finish();
+  const keep = answer && (differs.length || seen.changed.length) ? { answer: pairs.deep(answer as unknown as Json, "toWas") as unknown as Answer, asks: seen.changed.map((c) => pairs.deep(c.now as unknown as Json, "toWas") as unknown as Asked) } : undefined;
+  return { t: "result", n, answer, differs, seen, ms: realNow() - began, error, keep };
+}
+
+const HEADERS_THAT_FOLLOW = new Set(["date", "connection", "keep-alive", "content-length", "transfer-encoding", "etag", "content-encoding", "x-ctrlwhy-request"]);
+
+/** The answer without what only follows from it, and without what this app never gives the same way twice. */
+function clean(a: Answer, varies: string[] = []): Answer {
+  const headers: Obj = {};
+  for (const [k, v] of Object.entries(a.headers)) if (!HEADERS_THAT_FOLLOW.has(k)) headers[k] = v;
+  const copy = JSON.parse(JSON.stringify({ status: a.status, headers, body: a.body })) as unknown as Answer;
+  for (const v of varies) drop(copy as unknown as Json, v);
+  return copy;
+}
+
+function drop(v: Json, where: string): void {
+  const steps = [...where.matchAll(/\[(\d+|\*|"(?:[^"\\]|\\.)*")\]|([^.[\]]+)/g)].map((m) => (m[2] !== undefined ? m[2] : m[1].startsWith('"') ? JSON.parse(m[1]) as string : m[1]));
+  const go = (x: Json, i: number): void => {
+    if (!x || typeof x !== "object") return;
+    const keys = steps[i] === "*" ? Object.keys(x) : [steps[i]];
+    for (const k of keys) {
+      if (i === steps.length - 1) { if (k in x) (x as Obj)[k] = "varies"; } else go((x as Obj)[k], i + 1);
+    }
+  };
+  if (steps.length) go(v, 0);
+}
+
+// ---------------------------------------------------------------- start
+
+if (mode === "record" && out) {
+  listenIn();
+  syncBuiltinESMExports();
+} else if (mode === "replay" && out) {
+  const dir = process.env.CTRLWHY_DIR!;
+  const load = <T>(f: string, or: T): T => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as T; } catch { return or; } };
+  app = load("app.json", app);
+  const last = Number(process.env.CTRLWHY_LAST || Infinity);
+  const only = process.env.CTRLWHY_ONLY ? new Set(process.env.CTRLWHY_ONLY.split(",").map(Number)) : null;
+  tests = fs.existsSync(path.join(dir, "requests")) ? fs.readdirSync(path.join(dir, "requests")).filter((f) => /^\d+.*\.json$/.test(f)).sort()
+    .map((f) => ({ n: parseInt(f, 10), r: load<Recording>(path.join("requests", f), null as never) })).filter((t) => t.r && !t.r.skip && t.n <= last && (!only || only.has(t.n))) : [];
+  const calls = load<Call[]>("boot.json", []);
+  boot = new Finder(calls, new Same());
+  turnBackTheClock(Date.parse(app.at) - realNow());
+  playAll();
+  syncBuiltinESMExports();
+}
