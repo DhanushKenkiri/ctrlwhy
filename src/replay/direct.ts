@@ -26,3 +26,17 @@ export function direct(command: string[], cwd: string): Direct | null {
     env: { [key]: [...bins, process.env[key] || ""].join(path.delimiter), npm_lifecycle_event: name, npm_lifecycle_script: script, npm_package_name: pkg.name || "", npm_package_version: pkg.version || "", npm_package_json: file, INIT_CWD: cwd },
   };
 }
+
+/** The app runs from built files that git doesn't have: then every commit has to be built before it can be tried. */
+export async function buildFor(command: string[], cwd: string, ignored: (files: string[]) => Promise<string[]>): Promise<string | undefined> {
+  let scripts: Record<string, string> = {};
+  try { scripts = (JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")) as { scripts?: Record<string, string> }).scripts || {}; } catch { return undefined; }
+  if (!scripts.build) return undefined;
+  const text = direct(command, cwd)?.script || (/^(?:npm|yarn|pnpm)$/.test(command[0]) ? scripts[command[command.length - 1]] || "" : command.join(" "));
+  // A start script that builds by itself needs no help.
+  if (/\bbuild\b|(?:^|&&\s*)tsc\b/.test(text)) return undefined;
+  const tool = fs.existsSync(path.join(cwd, "pnpm-lock.yaml")) ? "pnpm" : fs.existsSync(path.join(cwd, "yarn.lock")) ? "yarn" : "npm";
+  if (/\b(?:next|nuxt|vite|astro)\s+(?:start|preview)\b/.test(text)) return `${tool} run build`;
+  const files = text.split(/\s+/).filter((w) => /[\\/.]/.test(w) && !w.startsWith("-") && !/node_modules/.test(w)).map((w) => path.resolve(cwd, w)).filter((f) => f !== path.resolve(cwd) && [f, `${f}.js`, path.join(f, "index.js")].some((x) => fs.existsSync(x)));
+  return files.length && (await ignored(files)).length ? `${tool} run build` : undefined;
+}

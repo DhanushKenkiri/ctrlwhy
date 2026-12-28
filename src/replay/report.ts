@@ -18,7 +18,7 @@ export function results(tests: Test[], p: Played, c: Paint): string[] {
     if (v === "changed" || v === "asks") {
       out.push(`${c.coral("✗")} ${c.bold(t.r.request)}`, ...(r ? explain(r) : [p.why || "It was not tried."]).map((l) => `    ${l}`), "");
     } else if (v === "reads") {
-      out.push(`${c.teal("✓")} ${t.r.request} ${c.dim("the same answer, but:")}`, ...calls(r!.seen).map((l) => c.dim(`    ${l}`)));
+      out.push(`${c.coral("~")} ${t.r.request} ${c.dim("asks differently. With the recorded data the answer is the same.")}`, ...calls(r!.seen).map((l) => c.dim(`    ${l}`)), "");
     }
   }
   return out;
@@ -26,7 +26,7 @@ export function results(tests: Test[], p: Played, c: Paint): string[] {
 
 export function summary(tests: Test[], p: Played, c: Paint, ms: number): string {
   const s = count(tests, p.results);
-  const bits = [s.same + s.reads ? `${s.same + s.reads} the same` : "", s.changed ? c.coral(`${s.changed} changed`) : "", s.asks ? c.coral(`${s.asks} not recorded`) : "", s.skipped ? `${s.skipped} skipped` : ""].filter(Boolean);
+  const bits = [s.same ? `${s.same} the same` : "", s.reads ? `${s.reads} asking differently` : "", s.changed ? c.coral(`${s.changed} changed`) : "", s.asks ? c.coral(`${s.asks} not recorded`) : "", s.skipped ? `${s.skipped} skipped` : ""].filter(Boolean);
   const mark = s.changed || s.asks ? "" : c.teal("✓ ");
   return `${mark}${plural(tests.length, "request")}: ${bits.join(", ")}${c.dim(`   ${secs(ms)}, no database`)}`;
 }
@@ -35,13 +35,17 @@ const who = (m: CommitMeta, pr?: number): string => `${m.author}, ${ago(m.at)}${
 
 function lines(h: Hunk, c: Paint, max = 6): string[] {
   const out = [`  ${c.bold(`${h.file}:${Math.max(1, h.at)}`)}${h.whole ? c.dim(h.whole === "added" ? "  new file" : "  deleted") : ""}`];
-  const cut = (l: string[], sign: string, paint: (s: string) => string): void => {
-    const pad = Math.min(...[...h.was, ...h.now].filter((x) => x.trim()).map((x) => x.match(/^\s*/)![0].length), 40);
-    for (const x of l.slice(0, max)) { const y = x.slice(pad); out.push(paint(`  ${sign} ${y.length > 140 ? y.slice(0, 139) + "…" : y}`)); }
+  const pad = Math.min(...[...h.was, ...h.now].filter((x) => x.trim()).map((x) => x.match(/^\s*/)![0].length), 40);
+  // One long line for another: start shortly before the place where they part.
+  let from = 0;
+  const [x, y] = [h.was[0] ?? "", h.now[0] ?? ""];
+  if (h.was.length === 1 && h.now.length === 1 && Math.max(x.length, y.length) - pad > 140) { while (from < x.length && x[from] === y[from]) from++; from = Math.max(0, from - pad - 50); if (from < 20) from = 0; }
+  const put = (l: string[], sign: string, paint: (s: string) => string): void => {
+    for (const z of l.slice(0, max)) { const t = z.slice(pad + from); out.push(paint(`  ${sign} ${from ? "…" : ""}${t.length > 140 ? t.slice(0, 139) + "…" : t}`)); }
     if (l.length > max) out.push(c.dim(`    … ${l.length - max} more lines`));
   };
-  cut(h.was, "-", c.coral);
-  cut(h.now, "+", c.teal);
+  put(h.was, "-", c.coral);
+  put(h.now, "+", c.teal);
   return out;
 }
 
@@ -67,7 +71,7 @@ export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Pain
     const one = x.hunks.length === 1 && x.hunks[0].was.length <= 1 && x.hunks[0].now.length <= 1;
     const [x0, x1] = x.hunks[0].words || ["", ""];
     const it = x.hunks.length === 1 && x0 && x1 ? `${c.bold(x0)} back in place of ${c.bold(x1)}` : x.hunks.length === 1 && (x0 || x1) ? (x0 ? `${c.bold(x0)} put back` : `${c.bold(x1)} taken out`) : one ? (x.hunks[0].was.length ? "this line put back" : "this line taken out") : x.hunks.length === 1 ? "this change undone" : "these changes undone";
-    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined ? `it is ${show(old.was)} again` : "it is the way it was"}. ${c.dim("Checked by running it.")}`);
+    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined && show(old.was).length < 60 ? `it is ${show(old.was)} again` : "the old answer is back"}. ${c.dim("Checked by running it.")}`);
   }
   if (story?.before && story.before.commit.sha !== x.commit?.sha) {
     const b = story.before;

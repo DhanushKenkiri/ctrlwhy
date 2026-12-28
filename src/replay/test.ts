@@ -34,6 +34,19 @@ export const show = (v: unknown): string => {
   const s = typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v);
   return s.length > 90 ? s.slice(0, 89) + "…" : s;
 };
+/** Two long texts, cut down to where they part. */
+export function pair(was: unknown, now: unknown): string {
+  if (typeof was === "string" && typeof now === "string" && Math.max(was.length, now.length) > 60) {
+    let a = 0, z = 0;
+    while (a < was.length && was[a] === now[a]) a++;
+    while (z < was.length - a && z < now.length - a && was[was.length - 1 - z] === now[now.length - 1 - z]) z++;
+    const from = Math.max(0, a - 24);
+    const part = (s: string): string => { const end = Math.min(s.length - z + 12, a + 60); return `${from ? "…" : ""}${s.slice(from, Math.max(end, a))}${end < s.length ? "…" : ""}`; };
+    return `${JSON.stringify(part(was))}  →  ${JSON.stringify(part(now))}`;
+  }
+  return `${show(was)}  →  ${show(now)}`;
+}
+const squeeze = (s: string): string => s.replace(/\s+/g, " ").trim();
 const flat = (s: string, max = 100): string => { const x = s.replace(/\s+/g, " ").trim(); return x.length > max ? x.slice(0, max - 1) + "…" : x; };
 
 export const asked = (a: Asked): string => {
@@ -60,7 +73,7 @@ export function explain(res: Result, max = 6): string[] {
     return out;
   }
   const more = (n: number, what: string): void => { if (n > 0) out.push(`… and ${n} more ${what}`); };
-  for (const d of res.differs.slice(0, max)) out.push(`${d.at === "body" ? "the answer" : d.at.replace(/^body\.?/, "")}   ${show(d.was)}  →  ${show(d.now)}`);
+  for (const d of res.differs.slice(0, max)) out.push(`${/^body(?:\.\$text)?$/.test(d.at) ? "the text" : d.at.replace(/^body\.?/, "")}   ${pair(d.was, d.now)}`);
   more(res.differs.length - max, "differences");
   out.push(...calls(res.seen, max));
   return out;
@@ -70,8 +83,10 @@ export function calls(s: Seen, max = 4): string[] {
   const out: string[] = [];
   for (const a of [...s.unknown, ...(s.beside || [])].slice(0, max)) out.push(`not recorded   ${asked(a)}`);
   for (const c of s.changed.slice(0, max)) {
-    const d = c.differs.length === 1 && c.differs[0].at !== "ask" ? `   ${show(c.differs[0].was)}  →  ${show(c.differs[0].now)}` : "";
-    out.push(d ? `${writes(c.now) ? "saves" : "asks"}   ${c.now.to}: ${flat(c.now.ask, 60)}${d}` : `was   ${asked(c.was)}`, ...(d ? [] : [`now   ${asked(c.now)}`]));
+    const d = c.differs.length === 1 && c.differs[0].at !== "ask" ? `   ${pair(c.differs[0].was, c.differs[0].now)}` : "";
+    if (d) out.push(`${writes(c.now) ? "saves" : "asks"}   ${c.now.to}: ${flat(c.now.ask, 60)}${d}`);
+    else if (c.differs.length === 1) out.push(`${writes(c.now) ? "saves" : "asks"}   ${c.now.to}:  ${pair(squeeze(c.was.ask), squeeze(c.now.ask))}`);
+    else out.push(`was   ${asked(c.was)}`, `now   ${asked(c.now)}`);
   }
   for (const a of s.missing.slice(0, max)) out.push(`no longer ${writes(a) ? "does" : "asks"}   ${asked(a)}`);
   const extra = new Map<string, number>();

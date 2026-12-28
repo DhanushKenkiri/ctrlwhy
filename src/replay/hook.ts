@@ -253,7 +253,12 @@ function listenIn(): void {
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
     const o = optionsOf(args);
     const r = notTheApp(() => (realConnect as (...a: unknown[]) => net.Socket).apply(this, args));
-    if (!o.path || isDatabaseSocket(o.path)) attach(this, { id: ++lines, host: hostOf(o as never), early: [] });
+    if (!o.path || isDatabaseSocket(o.path)) {
+      const host = hostOf(o as never);
+      attach(this, { id: ++lines, host, early: [] });
+      // Seen afterwards, because a listener for "error" would hide it from an app that has none.
+      this.once("close", () => { const e = this.errored as NodeJS.ErrnoException | null; if (e?.code && !this.bytesRead && !this.bytesWritten) say({ t: "refused", host, code: e.code }); });
+    }
     return r;
   } as typeof net.Socket.prototype.connect;
   // Postgres and MySQL start in the clear and then wrap the same connection in TLS.
@@ -346,6 +351,12 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
   setImmediate(() => inContext.runInAsyncScope(() => {
     if (sock.destroyed) return;
     raw.connecting = false;
+    // Nobody was there when it was recorded either, and the app had an answer for that.
+    if (app.services[host]?.is === "nobody") {
+      const code = String(app.services[host].hello);
+      sock.destroy(Object.assign(new Error(`connect ${code} ${host}`), { code, syscall: "connect", address: at?.[1], port: at ? Number(at[2]) : undefined }));
+      return;
+    }
     open = true;
     sock.emit("connect");
     sock.emit("ready");

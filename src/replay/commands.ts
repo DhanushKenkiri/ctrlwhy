@@ -63,13 +63,15 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
   const bad = res.tests.filter((t) => t.r.skip);
   const good = res.tests.length - bad.length;
   line(c.teal("done.\n"));
-  line(`${c.teal("✓")} ${c.bold(plural(good, "request"))} in ${rel(res.dir)}${c.dim(res.same ? `, ${plural(res.same, "repeat")} left out` : "")}${c.dim(res.assets ? `, ${plural(res.assets, "file")} (css, js, images) left out` : "")}`);
+  line(`${good ? c.teal("✓") : c.coral("✗")} ${c.bold(plural(good, "request"))} in ${rel(res.dir)}${c.dim(res.same ? `, ${plural(res.same, "repeat")} left out` : "")}${c.dim(res.assets ? `, ${plural(res.assets, "file")} (css, js, images) left out` : "")}`);
   const varies = new Map<string, number>();
   for (const t of res.tests) for (const v of t.r.varies || []) varies.set(v, (varies.get(v) || 0) + 1);
   if (varies.size) line(c.dim(`  Different on every run, so not compared: ${[...varies].slice(0, 6).map(([v]) => v).join(", ")}${varies.size > 6 ? ` and ${varies.size - 6} more` : ""}`));
   for (const t of bad.slice(0, 8)) line(`${c.coral("!")} ${t.r.request} ${c.dim("can't be replayed: " + t.r.skip)}`);
   if (bad.length > 8) line(c.dim(`  … and ${bad.length - 8} more`));
+  if (res.app.build && !flags.build) line(c.dim(`  It runs from built files, so \`${res.app.build}\` comes before every test. Another command? record --build "…"`));
   if (res.cannot.length) line(`${c.coral("!")} ${notYet(res.cannot, c)}`);
+  for (const [host, x] of Object.entries(res.app.services)) if (x.is === "nobody") line(`${c.coral("!")} Nobody answered at ${host} while recording ${c.dim(`(${x.hello}). It will be the same in every test. If that was a mistake, start it and record again.`)}`);
   line(c.dim(`\nNext: change something, then run `) + "ctrlwhy test");
   return 0;
 }
@@ -121,7 +123,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     return 2;
   }
   const s = count(chosen, played.results);
-  const failing = chosen.filter((t) => ["changed", "asks"].includes(verdict(played.results.get(t.n), t))).map((t) => t.n);
+  const failing = chosen.filter((t) => ["changed", "asks", ...(flags.strict ? ["reads"] : [])].includes(verdict(played.results.get(t.n), t))).map((t) => t.n);
   if (!quiet) { for (const l of results(chosen, played, c)) line(l); line(summary(chosen, played, c, ms)); }
   let found: Found | undefined;
   const stories = new Map<Cause, Story>();
@@ -130,7 +132,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     if (root && await git(["rev-parse", "HEAD"], root).catch(() => "")) {
       const st = status();
       try {
-        found = await findCauses({ root, cwd: p.cwd, dir: p.dir, app: p.app, tests: p.tests, now: played, failing, budget: Number(flags.budget) * 1000 || undefined, onStep: (x) => st.say(`Looking for the commit… ${x}`) });
+        found = await findCauses({ root, cwd: p.cwd, dir: p.dir, app: p.app, tests: p.tests, now: played, failing, strict: Boolean(flags.strict), budget: Number(flags.budget) * 1000 || undefined, onStep: (x) => st.say(`Looking for the commit… ${x}`) });
         if (found.causes.length) {
           st.say("Reading why…");
           const m = await Memory.open(root, { github: flags["no-github"] ? "off" : undefined });

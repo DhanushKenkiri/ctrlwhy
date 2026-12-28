@@ -196,8 +196,26 @@ function strings(v: Json | undefined, each: (s: string) => void): void {
 const SHORT = 5;
 
 const DATE = /(\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT)/;
-const parts = (s: string): string[] => s.split(DATE).flatMap((x, i) => (i % 2 ? [x] : x.split(/([\s/?&=;,"'<>(){}|#]+|(?<!\d): ?|:(?!\d))/))).filter((x) => x !== "");
-const CUTS = [parts, ...[/([.:~!$*@]+)/, /([_-]+)/].map((r) => (s: string) => s.split(r).filter((x) => x !== ""))];
+const cutAt = (r: RegExp) => (s: string): string[] => s.split(DATE).flatMap((x, i) => (i % 2 ? [x] : x.split(r))).filter((x) => x !== "");
+const parts = cutAt(/([\s/?&=;,"'<>(){}|#\\]+|(?<!\d): ?|:(?!\d))/);
+// From wide to narrow. A signature in base64 has a "/" here and there, so a cookie is not cut at those before it is cut at its dots.
+const CUTS = [cutAt(/([\s;,"'<>(){}|\\]+)/), cutAt(/([.:~!$*@]+)/), parts, cutAt(/([_-]+)/)];
+
+/** The text with everything random in it replaced by what kind of thing it is, so two runs can be compared. */
+export function faceless(v: Json | undefined): Json {
+  if (typeof v === "string") return v.length < 200_000 ? face(v) : v;
+  if (Array.isArray(v)) return v.map(faceless);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, faceless(x)]));
+  return v ?? null;
+}
+function face(s: string, from = 0): string {
+  if (timeOf(s) !== null) return "time";
+  const kind = shape(s);
+  if (kind) return kind;
+  if (s.length < SHORT) return s;
+  for (let i = from; i < CUTS.length; i++) { const a = CUTS[i](s); if (a.length > 1) return a.map((x) => face(x, i)).join(""); }
+  return s;
+}
 
 /** Both texts cut at the same places, or null when they are not built the same way. */
 function split(was: string, now: string): Array<[string, string]> | null {
@@ -231,7 +249,7 @@ export function madeUp(was: string, now: string, out: string[] = []): string[] {
     const a = cut(was), b = cut(now);
     if (a.length < 2 || a.length !== b.length) continue;
     // "ord_x7Qp" keeps its "ord". When nothing stays the same, the sign was only part of something random.
-    if (cut !== parts && !a.some((p, i) => p === b[i] && /[A-Za-z0-9]/.test(p))) continue;
+    if ((cut === CUTS[1] || cut === CUTS[3]) && !a.some((p, i) => p === b[i] && /[A-Za-z0-9]/.test(p))) continue;
     a.forEach((p, i) => madeUp(p, b[i], out));
     return out;
   }

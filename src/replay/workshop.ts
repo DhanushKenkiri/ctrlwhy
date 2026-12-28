@@ -5,11 +5,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { git } from "../core/git";
+import { direct } from "./direct";
 import type { App } from "./format";
 import { play, stopTree, type Played } from "./run";
 
 const OUTPUT = /^(?:node_modules|dist|build|out|lib-cov|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.cache|\.parcel-cache|\.vite|\.git|\.venv|venv|__pycache__|logs?|tmp|temp|uploads?|\.idea|\.vscode|\.ctrlwhy)$/i;
 // Leave these out and a build would think it has nothing to do, or a log would grow in two places.
+const LOCKS = /^(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?)$/;
 const LEAVE = /(?:\.log|\.tsbuildinfo|\.DS_Store|\.pid|\.sock|\.eslintcache)$/i;
 
 export class Workshop {
@@ -20,28 +22,40 @@ export class Workshop {
   private onSignal = (): void => process.exit(130);
   private extra = new Set<string>();
   runs = 0;
-  private constructor(readonly root: string, readonly sub: string, readonly dir: string, readonly app: App) {
-    this.base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ctrlwhy-")));
+  private constructor(readonly root: string, readonly sub: string, readonly dir: string, readonly app: App, private inside: boolean) {
+    if (inside) fs.mkdirSync(path.join(root, ".git", "ctrlwhy"), { recursive: true });
+    this.base = fs.realpathSync(fs.mkdtempSync(path.join(inside ? path.join(root, ".git", "ctrlwhy") : os.tmpdir(), "ctrlwhy-")));
     this.tree = path.join(this.base, path.basename(root));
   }
 
   /** `cwd` is where the app is started, `dir` holds the recording. */
   static async open(root: string, cwd: string, dir: string, app: App, sha: string): Promise<Workshop> {
     const real = fs.realpathSync(root);
-    const w = new Workshop(real, path.relative(real, fs.realpathSync(cwd)), dir, app);
+    // Next.js refuses packages that are linked from outside. Inside .git no editor or watcher looks, and Node finds the
+    // project's own node_modules from there without a link.
+    const text = [app.build, app.command.join(" "), direct(app.command, cwd)?.script, scriptOf(app.build, cwd)].join(" ");
+    const inside = /\bnext\s+(?:build|dev|start)\b/.test(text) && fs.statSync(path.join(real, ".git"), { throwIfNoEntry: false })?.isDirectory() === true;
+    const w = new Workshop(real, path.relative(real, fs.realpathSync(cwd)), dir, app, inside);
     process.once("exit", w.onExit);
     process.once("SIGINT", w.onSignal);
     fs.mkdirSync(path.join(w.base, "hooks"));
     try {
       await w.git(["worktree", "add", "--detach", "--force", w.tree, sha], w.root);
+      if (inside) {
+        // Next.js looks for packages no further up than the nearest repository, so this copy must not look like one.
+        const f = path.join(w.tree, ".git");
+        w.own = ["--git-dir", fs.readFileSync(f, "utf8").replace(/^gitdir:\s*/, "").trim(), "--work-tree", w.tree];
+        fs.rmSync(f);
+      }
       await w.bringAlong();
     } catch (e) { w.closeNow(); throw e; }
     return w;
   }
 
   /** git without the project's own hooks, and without fetching large files. */
+  private own: string[] = [];
   private git(args: string[], cwd = this.tree): Promise<string> {
-    return git(["-c", `core.hooksPath=${path.join(this.base, "hooks")}`, "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "advice.detachedHead=false", ...args], cwd);
+    return git([...(cwd === this.tree ? this.own : []), "-c", `core.hooksPath=${path.join(this.base, "hooks")}`, "-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "advice.detachedHead=false", ...args], cwd);
   }
 
   get cwd(): string { return path.join(this.tree, this.sub); }
@@ -53,7 +67,7 @@ export class Workshop {
     let room = 50 * 1024 * 1024;
     for (const f of [...ignored, ...loose]) {
       const from = path.join(this.root, f), to = path.join(this.tree, f), name = path.basename(f);
-      if (name === "node_modules") { this.link(from, to); continue; }
+      if (name === "node_modules") { if (!this.inside || path.dirname(from) !== this.root) this.link(from, to); continue; }
       if (OUTPUT.test(name) || LEAVE.test(name) || f.split("/").some((p) => p === "node_modules")) continue;
       try {
         const size = weigh(from, room);
@@ -64,7 +78,7 @@ export class Workshop {
       } catch { /* a file that is in use or out of reach is not worth failing for */ }
     }
     // A node_modules that is not ignored, or lies above the repository's own folders.
-    for (const d of new Set([".", this.sub || "."])) {
+    for (const d of new Set(this.inside ? [this.sub || "."].filter((x) => x !== ".") : [".", this.sub || "."])) {
       const from = path.join(this.root, d, "node_modules"), to = path.join(this.tree, d, "node_modules");
       if (fs.existsSync(from) && !fs.existsSync(to)) this.link(from, to);
     }
@@ -99,6 +113,8 @@ export class Workshop {
     for (const f of this.extra) fs.rmSync(path.join(this.tree, f), { force: true });
     this.extra.clear();
     await this.git(["checkout", "--detach", "--force", "--quiet", sha]);
+    // Next.js takes the nearest lock file for the top of the project, and the packages lie above this copy.
+    if (this.inside) for (const f of fs.readdirSync(this.tree)) if (LOCKS.test(f)) fs.rmSync(path.join(this.tree, f));
   }
 
   write(file: string, content: Buffer | null): void {
@@ -128,10 +144,11 @@ export class Workshop {
     process.off("exit", this.onExit);
     process.off("SIGINT", this.onSignal);
     for (const l of this.links.splice(0)) { try { fs.unlinkSync(l); } catch { try { fs.rmdirSync(l); } catch { /* checked below */ } } if (isLink(l)) return; }
-    for (let i = 0; i < 5; i++) { try { fs.rmSync(this.base, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); return; } catch { /* Windows still holds a file for a moment */ } }
+    for (let i = 0; i < 5; i++) { try { fs.rmSync(this.base, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); if (this.inside) fs.rmdirSync(path.dirname(this.base)); return; } catch { /* Windows still holds a file for a moment */ } }
   }
 }
 
+const scriptOf = (build: string | undefined, cwd: string): string => (build && direct(build.split(" "), cwd)?.script) || "";
 const isLink = (p: string): boolean => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
 /** Bytes in a file or folder; stops counting once it is more than `max`. */

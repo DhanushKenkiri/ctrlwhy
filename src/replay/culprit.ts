@@ -6,7 +6,7 @@ import { git, isAncestor, mergeBase, readCommits, type CommitMeta } from "../cor
 import type { App } from "./format";
 import type { Result } from "./hook";
 import type { Played } from "./run";
-import { shape } from "./same";
+import { faceless } from "./same";
 import { FOLDER, type Test } from "./store";
 import { fingerprint, verdict } from "./test";
 import { cut, likely, shown, undo, type Edit } from "./words";
@@ -31,6 +31,7 @@ export interface FindOptions {
   root: string; cwd: string; dir: string; app: App; tests: Test[];
   now: Played;                    // what the working folder does
   failing: number[];
+  strict?: boolean;               // a question asked in another way counts as a change
   budget?: number;                // stop starting new runs after this many ms
   onStep?: (text: string) => void;
 }
@@ -44,16 +45,16 @@ const GONE = "?";                 // could not be run at this commit
 const ASIDE = /(?:^|\/)(?:tests?|__tests__|__mocks__|spec|e2e|cypress|docs?|\.github|\.vscode|\.husky|\.ctrlwhy|\.changeset)\/|\.(?:test|spec|stories)\.[cm]?[jt]sx?$|(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING|SECURITY)[^/]*$|\.(?:md|png|jpe?g|gif|svg|ico|webp|woff2?)$/i;
 const LOCK = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/;
 
-/** What a request did, in a form two runs can be compared by. "ok" is what was recorded. */
-function mark(p: Played, t: Test): string {
+type Mark = (p: Played, t: Test) => string;
+
+/** What a request did, in a form two runs can be compared by. "ok" is what was recorded. `strict`: asking for it in another way isn't. */
+const marker = (strict?: boolean): Mark => (p, t) => {
   const res = p.results.get(t.n);
   if (!res) return p.ok ? "ok" : GONE;
   const v = verdict(res, t);
-  if (v === "same" || v === "reads" || v === "skipped") return "ok";
-  return fingerprint(res) + JSON.stringify(res.differs.map((d) => (typeof d.now === "string" && shape(d.now) ? shape(d.now) : d.now ?? null)));
-}
-
-type Mark = (p: Played, t: Test) => string;
+  if (v === "same" || (v === "reads" && !strict) || v === "skipped") return "ok";
+  return fingerprint(res) + JSON.stringify(res.differs.map((d) => faceless(d.now)));
+};
 
 /** One private copy of the project and everything learned by running it. */
 class Case {
@@ -61,8 +62,10 @@ class Case {
   readonly cache = new Map<string, Played>();
   private readonly began = Date.now();
   only?: number[];
+  readonly mark: Mark;
   private constructor(readonly o: FindOptions, readonly head: string, readonly dirty: string[], readonly w: Workshop, readonly last: number, readonly history: string[]) {
     this.byN = new Map(o.tests.map((t) => [t.n, t]));
+    this.mark = marker(o.strict);
   }
 
   static async open(o: FindOptions): Promise<Case> {
@@ -91,20 +94,20 @@ class Case {
     return p;
   }
 
-  async see(at: string, n: number, by: Mark = mark): Promise<string> { return by(at === DIRTY ? this.o.now : await this.run(at), this.byN.get(n)!); }
+  async see(at: string, n: number, by: Mark = this.mark): Promise<string> { return by(at === DIRTY ? this.o.now : await this.run(at), this.byN.get(n)!); }
 
   /** Requests can depend on the ones before them, so all of those are sent too, unless it makes no difference. */
   async narrow(): Promise<void> {
     if (this.last <= 15 || this.o.failing.length > 5) return;
     this.only = this.o.failing;
     const p = await this.run(this.head);
-    if (!this.dirty.length && this.o.failing.every((n) => mark(p, this.byN.get(n)!) === mark(this.o.now, this.byN.get(n)!))) return;
+    if (!this.dirty.length && this.o.failing.every((n) => this.mark(p, this.byN.get(n)!) === this.mark(this.o.now, this.byN.get(n)!))) return;
     this.only = undefined;
     this.cache.clear();
   }
 
   /** What exactly in this state makes the difference? Puts pieces of it back until the old answer returns. */
-  async prove(n: number, states: string[], index: number, was: string, unsure: string[], by: Mark = mark): Promise<{ cause: Cause; healed?: Played }> {
+  async prove(n: number, states: string[], index: number, was: string, unsure: string[], by: Mark = this.mark): Promise<{ cause: Cause; healed?: Played }> {
     const { root } = this.o;
     const sha = states[index], parent = states[index - 1], to = sha === DIRTY ? null : sha;
     await this.see(sha, n, by);
@@ -146,7 +149,7 @@ class Case {
     const c = least.length === 1 && !least[0].whole && !spot ? cut(least[0]) : null;
     if (c) {
       const h = least[0], began = Date.now(), runs = this.w.runs;
-      const slow = (): boolean => this.late() || Date.now() - began > 12_000 || this.w.runs - runs > 14;
+      const slow = (): boolean => this.late() || Date.now() - began > (this.o.app.build ? 6_000 : 12_000) || this.w.runs - runs > 14;
       const back = async (e: Edit[]): Promise<boolean> => !slow() && await fixes([undo(h, c, e)]);
       let few: Edit[] | undefined;
       for (const e of likely(c).slice(0, 6)) if (await back([e])) { few = [e]; break; }
@@ -180,8 +183,8 @@ export async function findCauses(o: FindOptions): Promise<Found> {
       const states = c.history.slice(0, at.get(good)! + 1).reverse();
       if (c.dirty.length) states.push(DIRTY);
       found.commits = Math.max(found.commits, states.length - 1);
-      const end = mark(o.now, t);
-      let clean = false;
+      let end = c.mark(o.now, t);
+      let clean = false, sure = false;
       let lo = 0, was = "ok";
       for (let round = 0; round < 3; round++) {
         const hit = await firstOther(states, lo, was, (s) => c.see(s, n), c.aside(states), () => c.late());
@@ -189,14 +192,18 @@ export async function findCauses(o: FindOptions): Promise<Found> {
         // Until here the newest commit was taken to be what is in your folder. Now it has to show it.
         if (states[hit.index] === c.head && await c.see(c.head, n) === "ok") { clean = true; break; }
         const { cause, healed } = await c.prove(n, states, hit.index, was, hit.unsure);
+        // A second change to the same answer is only named when putting it back shows it. Anything less may be noise.
+        if (round && !cause.proven) break;
         // The same lines often break several requests. Those need no search of their own.
         const then = states[hit.index] === DIRTY ? o.now : c.cache.get(states[hit.index])!, before = healed || c.cache.get(cause.parent);
         for (const m of o.failing) {
           const x = c.byN.get(m)!;
-          if (m !== n && !has(m) && before && mark(before, x) === "ok" && mark(then, x) === mark(o.now, x)) cause.tests.push(m);
+          if (m !== n && !has(m) && before && c.mark(before, x) === "ok" && (c.mark(then, x) === c.mark(o.now, x) || (o.app.build && fingerprint(then.results.get(m)) === fingerprint(o.now.results.get(m))))) cause.tests.push(m);
         }
         found.causes.push(cause);
         const after = await c.see(states[hit.index], n);
+        // A build can depend on the folder it is made in. Before looking for a second change, see the newest state in this copy.
+        if (after !== end && !sure) { sure = true; end = c.mark(await c.run(c.dirty.length ? DIRTY : c.head), t); }
         if (after === end || c.late()) break;
         lo = hit.index; was = after;                             // changed again later: look for that one too
       }
@@ -223,7 +230,7 @@ export async function blameAnswer(o: FindOptions, n: number, field?: string): Pr
   const say: Mark = (p, t) => {
     const r = p.results.get(t.n);
     if (!r) return GONE;
-    return r.answer ? JSON.stringify(r.differs.filter((d) => under(d.at)).map((d) => [d.at, typeof d.now === "string" && shape(d.now) ? shape(d.now) : d.now ?? null])) : `error ${r.error}`;
+    return r.answer ? JSON.stringify(r.differs.filter((d) => under(d.at)).map((d) => [d.at, faceless(d.now)])) : `error ${r.error}`;
   };
   const value = (p: Played): unknown => { const a = p.results.get(n)?.answer; return a && (field ? pick(a.body, field) ?? pick(a, field) : a.status >= 400 ? a.status : a.body); };
   try {
@@ -436,7 +443,7 @@ async function outside(o: FindOptions, from: string | undefined, p: Played | und
     why: o.app.commit ? `The recording was made at ${o.app.commit.slice(0, 7)}, which this copy of the repository doesn't have.` : "The recording doesn't say which commit it was made at.",
     hints: [process.env.GITHUB_ACTIONS ? "Fetch the whole history: actions/checkout with fetch-depth: 0." : "If this is a shallow clone, run: git fetch --unshallow"],
   };
-  if (p && !p.results.size) return { why: `The code from the time of the recording (${from.slice(0, 7)}) doesn't start here: ${p.why}`, hints: [p.output.trim().split("\n").filter((l) => /error/i.test(l))[0]?.trim().slice(0, 200) || ""].filter(Boolean) };
+  if (p && !p.results.size) return { why: `The code from the time of the recording (${from.slice(0, 7)}) doesn't start here: ${p.why}`, hints: p.output.trim().split("\n").map((l) => l.trim().slice(0, 200)).filter((l) => /error|cannot|could not|not found/i.test(l) && !/^(?:>|at )/.test(l)).slice(0, 3) };
   const hints: string[] = [];
   const locks = (await git(["diff", "--name-only", from, "--"], o.root).catch(() => "")).split("\n").filter((f) => LOCK.test(f));
   if (locks.length) { const moved = await movedPackages(o.root, from, locks); hints.push(moved.length ? `Packages changed since: ${moved.slice(0, 8).join(", ")}${moved.length > 8 ? ` and ${moved.length - 8} more` : ""}` : `${locks[0]} changed since then.`); }

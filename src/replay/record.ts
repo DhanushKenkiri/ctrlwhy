@@ -4,11 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
 import { VERSION, toPosix } from "../core/util";
+import { buildFor } from "./direct";
 import type { App, Call, Recording } from "./format";
 import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { madeUp } from "./same";
 import { play, start, Tail, type Note } from "./run";
+import { build } from "./workshop";
 import { FOLDER, loadApp, loadTests, save, saveTest, type Test } from "./store";
 
 export interface RecordOptions {
@@ -52,7 +54,8 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   };
   const each = (n: Note): void => {
     if (n.t === "listening") { if (!ports.includes(n.port)) ports.push(n.port); o.onListening?.(n.port); }
-    else if (n.t === "service") services[n.host] ||= { is: n.is };
+    else if (n.t === "refused") services[n.host] ||= { is: "nobody", hello: n.code };
+    else if (n.t === "service") { if (!services[n.host] || services[n.host].is === "nobody") services[n.host] = { is: n.is }; }
     else if (n.t === "hello") services[n.host] = { is: n.is, hello: n.info };
     else if (n.t === "cannot") cannot.add(n.what);
     else if (n.t === "cut") cut.push(n.request);
@@ -109,7 +112,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     return seen.has(k) ? false : Boolean(seen.add(k));
   });
   const app: App = {
-    version: 1, command: o.command, build: o.build, cwd: root ? toPosix(path.relative(root, o.cwd)) || "." : ".",
+    version: 1, command: o.command, build: o.build ?? (root ? await buildFor(o.command, o.cwd, (f) => git(["check-ignore", ...f], root).then((x) => x.split("\n").filter(Boolean), () => [])) : undefined), cwd: root ? toPosix(path.relative(root, o.cwd)) || "." : ".",
     commit: root ? (await git(["rev-parse", "HEAD"], root).catch(() => "")).trim() || undefined : undefined,
     changed: root ? Boolean((await git(["status", "--porcelain", "--untracked-files=no", "--", ".", `:(exclude)${FOLDER}`], o.cwd).catch(() => "")).trim()) || undefined : undefined,
     node: process.version, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, at: kept[0]?.at || new Date().toISOString(), ports, services,
@@ -137,6 +140,11 @@ export async function record(o: RecordOptions): Promise<Recorded> {
  * can't be repeated says so instead of failing later.
  */
 export async function settle(cwd: string, dir: string, app: App, tests: Test[]): Promise<{ results: Map<number, Result>; failed?: { why: string; output: string } }> {
+  // Built again, because a build makes things up as well, such as the build id in every page of a Next.js app.
+  if (app.build) {
+    const b = await build(app.build, cwd);
+    if (b.code) return { results: new Map(), failed: { why: `The build failed: ${app.build}`, output: b.output } };
+  }
   for (let round = 0; ; round++) {
     const p = await play(cwd, dir, app);
     if (!p.ok && !p.results.size) return { results: p.results, failed: { why: p.why!, output: p.output } };

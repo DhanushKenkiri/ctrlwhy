@@ -13,6 +13,7 @@ export type Note =
   | { t: "listening"; port: number }
   | { t: "service"; host: string; is: string }
   | { t: "hello"; host: string; is: string; info: Json }
+  | { t: "refused"; host: string; code: string }
   | { t: "cannot"; what: string }
   | { t: "cut"; n: number; request: string }
   | { t: "call"; n: number; call: Call; line?: number; lost?: boolean }
