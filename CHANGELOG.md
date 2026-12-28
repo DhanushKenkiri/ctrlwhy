@@ -1,6 +1,21 @@
 # Changelog
 
-## Next
+## 0.7.0
+
+**Record your app's real requests, and find the commit that changed an answer.**
+
+- `ctrlwhy record npm start` keeps every request to your Node app, with what its databases and other services answered, as one
+  readable JSON file per request.
+- `ctrlwhy test` sends them again with no database. When an answer changes, it finds the commit, the line and the reason it was
+  the other way, by running your app at older commits in a private copy.
+- `ctrlwhy accept --why "…"` keeps new answers that were meant, with the reason.
+- `ctrlwhy why "POST /orders" total` says since which commit that is the answer.
+- `ctrlwhy demo` shows it on a small shop, with nothing to set up.
+- PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, Prisma and HTTP services. Node 18 and later, on Windows, Mac and Linux.
+
+Everything Ctrl+Why did before works as it did. It is now described in [docs/history.md](docs/history.md).
+
+Also new:
 
 - **Rust.** `ctrlwhy packages` also lists the crates a project took out of a `Cargo.toml` and later put back, with the
   reason: build, dev, workspace and target dependencies too. Thanks to [@AnkitPorwal04](https://github.com/AnkitPorwal04) (#38).

@@ -298,7 +298,9 @@ const SNIPPET = `${SNIPPET_START}
 
 Before changing code, ask Ctrl+Why what was decided about it and why: \`ctrlwhy context <files>\` (or the \`context\` MCP tool).
 When code looks odd or redundant, run \`ctrlwhy why <file>:<line>\` before changing or removing it. Before committing, run
-\`ctrlwhy check\`. Follow the team rules it lists. When the developer states a lasting preference, run
+\`ctrlwhy check\`. If there is a \`.ctrlwhy/requests\` folder, also run \`ctrlwhy test\`: it replays recorded requests without a database and
+names the line behind every answer you changed. Never run \`ctrlwhy accept\` unless the developer says the new answer is right.
+Follow the team rules it lists. When the developer states a lasting preference, run
 \`ctrlwhy rules add "<rule>" --said "<their exact words>"\`. If \`ctrlwhy\` is not installed: \`${INSTALL_CMD}\`.
 ${SNIPPET_END}`;
 

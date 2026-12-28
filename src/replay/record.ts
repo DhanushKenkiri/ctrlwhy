@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
-import { VERSION, toPosix } from "../core/util";
+import { toPosix } from "../core/util";
 import { buildFor } from "./direct";
 import type { App, Call, Recording } from "./format";
 import { setsUp, writes } from "./find";
@@ -192,7 +192,7 @@ export function describe(r: Recording): string {
 const README = `# Recorded requests
 
 Real requests to this app, with every answer its databases and other services gave, recorded by
-[Ctrl+Why](https://github.com/DhanushKenkiri/ctrlwhy) ${VERSION}.
+[Ctrl+Why](https://github.com/DhanushKenkiri/ctrlwhy).
 
 \`npx ctrlwhy test\` sends them again and answers the app from these files. No database is started.
 When an answer changes, it names the commit and the line that changed it.

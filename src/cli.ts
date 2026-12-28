@@ -63,11 +63,24 @@ function print(md: string): void {
 
 function json(v: unknown): void { process.stdout.write(JSON.stringify(v, null, 2) + "\n"); }
 
-const HELP = `${"ctrlwhy"} ${VERSION}: why is this code here? Decisions and their reasons from your git history, for you and your coding agent.
+const HELP = `${"ctrlwhy"} ${VERSION}: git blame for API responses. Which commit changed the answer, which line, and why it was that way.
 
 Usage: ctrlwhy <command> [options]
 
-Reading the memory
+  demo                                  See it work on a small shop. Nothing to set up.
+
+Your app's real requests
+  record <how you start your app>       Start it, use it, press Ctrl+C: every request is kept in .ctrlwhy.
+        [--with "<command>"]            ...or let a command send the requests, such as your e2e tests.
+        [--add] [--assets]              Keep what was recorded before. Also keep css, js and images.
+        [--build "<command>"]           What to run before every test, for apps that start from built files.
+  test [number | "POST /orders" ...]    Send them again, with no database. Names the commit and line behind a changed answer.
+        [--no-find] [--strict]          Only compare. Fail also when it asks the database in another way.
+        [--budget <seconds>]            How long to look for commits (180). [--format github] marks lines on a pull request.
+  accept [number | "POST /orders" ...]  The new answers are right: keep them. [--why "…"] says what for.
+  why "POST /orders" [field]            Since which commit does it answer that?
+
+Why is this line here?
   why <file>[:line[-end]] | <commit>   Why is this code here? The decision, reasons, PR, and who decided.
   context <files...> [--task "…"]       Briefing before editing: rules, decisions, reverts, coupled files.
   search <query>                        Search decisions, rules and history.
@@ -108,7 +121,7 @@ Connecting your coding agent
   doctor                                Check git, GitHub access and connections.
   reset                                 Forget everything Ctrl+Why stored for this repository.
 
-Options: --json for machine-readable output, --repo <path> to use another repository.
+Options: --json for machine-readable output, --repo <path> to use another repository, --no-github to stay offline.
 Everything stays on this machine. GitHub and GitLab are read only, with your own token (GITHUB_TOKEN, gh auth, or GITLAB_TOKEN).`;
 
 async function open(flags: Flags): Promise<Memory> {

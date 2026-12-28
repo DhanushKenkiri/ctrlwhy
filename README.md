@@ -1,117 +1,117 @@
 <p align="center"><img src="https://ctrlwhy.web.app/img/mark.png" width="84" alt=""></p>
 <h1 align="center">Ctrl+Why</h1>
-<p align="center"><b>Ctrl+Z undoes. Ctrl+Y redoes. Ctrl+Why tells you why.</b></p>
+<p align="center"><b>git blame for API responses.</b></p>
 <p align="center">
   <a href="https://www.npmjs.com/package/ctrlwhy"><img src="https://img.shields.io/npm/v/ctrlwhy" alt="npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/DhanushKenkiri/ctrlwhy" alt="MIT license"></a>
 </p>
-<p align="center">
-  <a href="https://marketplace.visualstudio.com/items?itemName=AvethAI.aveth-code">VS Code extension</a> ·
-  <a href="#command-line">Command line</a> ·
-  <a href="#your-coding-agent">Coding agents</a> ·
-  <a href="docs/api.md">Node API</a> ·
-  <a href="#pull-requests">GitHub Action</a>
-</p>
-<p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
 
-Every codebase has a line that looks wrong and is there for a reason. Someone deletes it, or an AI agent "cleans it
-up", and the old bug is back.
+Record the real requests to your Node app. Change the code. When an answer changes, Ctrl+Why names the commit, the line
+and the reason, and proves it by running it.
 
-Ctrl+Why reads your git history and pull requests, on GitHub or GitLab, and shows the decision behind any line: why it was made, what was
-rejected and who decided, in the exact words they wrote. Before you commit, it warns you if the change undoes one.
+![ctrlwhy test: POST /orders answers 54.55 instead of 54.56. It names the commit, the line in money.js, and why it was written the other way](docs/img/demo.gif)
 
-![Hovering a line in VS Code shows the decision behind it, why it was made and what was rejected](https://ctrlwhy.web.app/img/why-this-line.jpg)
+<p align="center">English · <a href="docs/README.zh-CN.md">简体中文</a></p>
 
-It runs on your machine. No account, no API key, no telemetry, no AI model involved.
+No database to start, no Docker, no account, no changes to your code. It runs on your machine, on Windows, Mac and Linux.
 
-## Try it now, nothing to install
-
-On any line on GitHub, change `github.com` to `ctrlwhy.web.app` in the address:
-
-[![A line in the requests library just says r.content. Changing github.com to ctrlwhy.web.app in the address shows why it is there](https://ctrlwhy.web.app/img/try.gif)](https://ctrlwhy.web.app/psf/requests/blob/main/src/requests/auth.py#L300)
-
-Or paste a link at [ctrlwhy.web.app/try](https://ctrlwhy.web.app/try). It runs in your browser and reads GitHub directly. For private repos,
-and a warning before you undo something, use it on your machine.
-
-## On your repo
-
-**VS Code:** install [Ctrl+Why](https://marketplace.visualstudio.com/items?itemName=AvethAI.aveth-code), open a git
-repo and press `Ctrl+Alt+W` on any line.
-
-### Command line
+## See it in ten seconds
 
 ```bash
-npm install -g ctrlwhy     # Node.js 18+
-
-cd your-repo
-ctrlwhy why src/db.ts:4                # why is this line here?
-ctrlwhy search "why did we drop redis" # ask the history
-ctrlwhy check                          # does my change undo a decision?
+npx ctrlwhy demo
 ```
 
-Here it is on a line in Express that looks like it does nothing. `delete opts.maxAge`, really?
+That makes a small shop in a temporary folder, with 13 commits and 5 requests that were recorded while it was talking to
+Postgres. One commit changed an answer. You don't need Postgres to find it.
 
-```text
-$ git clone -b v5.3.0 https://github.com/expressjs/express && cd express
-$ ctrlwhy why lib/response.js:719
-
-Line 719: 82fc12a, Jon Church, 2 years ago
-Ignore `expires` and `maxAge` in `res.clearCookie()` (change · PR #5792 · 2024-08-02)
-Decided by Jon Church (author). https://github.com/expressjs/express/pull/5792
-Why:
-> "… the goal of this PR is … to prevent users from overwriting these values by accident when clearing cookies" (Jon Church, commit)
-Rejected:
-> "explicitly delete maxAge instead of setting as undefined" (Jon Church, commit)
-```
-
-More like it: [seven lines you'd delete, and the reason you shouldn't](https://ctrlwhy.web.app/lines), from Gin,
-requests, Express, Koa, jQuery and Preact.
-
-And if you add back a package they removed:
-
-```text
-$ ctrlwhy check
-⚠ package.json:36 (`path-is-absolute`): Adds back path-is-absolute, which "replace 'path-is-absolute' dep with
-  node:path isAbsolute method" removed. https://github.com/expressjs/express/pull/5830
-```
-
-(Shortened to fit. The first run on Express takes about 15 seconds, after that it is instant.)
-
-The other way round too. In Preact, `prop-types` looks unused, so you remove it:
-
-```text
-$ ctrlwhy check
-⚠ package.json (`prop-types`): Removes prop-types, which was removed before and put back after 1 day. Why it came back:
-  "This wasn't caught by our CI because a `devDependency` pulled in `prop-types` too."
-  https://github.com/preactjs/preact/pull/1467
-```
-
-`npx https://ctrlwhy.web.app/ctrlwhy-0.6.0.tgz packages` lists every npm package your project removed and later put back.
-The next version does the same for Rust crates in a `Cargo.toml`. In 320 popular JavaScript projects,
-[1 in 11 removed packages came back](https://ctrlwhy.web.app/came-back).
-
-Nothing to install for a public repo: type its name at [ctrlwhy.web.app/came-back](https://ctrlwhy.web.app/came-back).
-
-Most reasons live in pull requests. On GitHub, set `GITHUB_TOKEN` or run `gh auth login`. On GitLab, set `GITLAB_TOKEN`
-(and `GITLAB_HOST` for your own server). Then run `ctrlwhy sync --github`.
-
-### Your coding agent
+## On your app
 
 ```bash
-ctrlwhy connect cursor     # or codex, windsurf, vscode (Copilot), agents (AGENTS.md)
+npx ctrlwhy record npm start     # use your app: click around, curl it, run your e2e tests. Then Ctrl+C
+npx ctrlwhy test                 # later, with the database switched off
 ```
 
-The agent asks why before it edits a file, and checks its change before it commits.
+`record` keeps every request, and what Postgres, Redis and other APIs told your app while it answered, as one readable JSON
+file per request in `.ctrlwhy`. Commit that folder.
 
-Only want the MCP server? Nothing to install first:
+`test` starts your app, sends the same requests, and answers its queries from those files. If nothing changed, that takes
+a second or two. If something did, it goes looking:
 
-[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=ctrlwhy&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImN0cmx3aHkiLCJtY3AiXX0=)
+- **which commit**, by running your app at older commits in a private copy, halving the distance each time
+- **which line, down to the word**, by putting pieces of that commit back until the old answer returns
+- **why it was that way**, quoted from the commit or pull request that wrote the old line, if anybody wrote it down
 
-```json
-{ "mcpServers": { "ctrlwhy": { "command": "npx", "args": ["-y", "ctrlwhy", "mcp"] } } }
+Was the change meant? `ctrlwhy accept --why "Prices include tax now"` keeps the new answer, and the reason is shown the
+next time somebody changes it.
+
+You can also just ask, like `git blame`:
+
+```bash
+npx ctrlwhy why "POST /orders" total     # since which commit is that the total?
 ```
 
-### Pull requests
+## On a real bug
+
+[Kutt](https://github.com/thedevs-network/kutt) is a URL shortener on Express, Postgres and Redis. In v3.2.9, creating a link
+[stopped working](https://github.com/thedevs-network/kutt/issues/1090), and v3.2.10 fixed it the same day. We recorded 15 requests on
+v3.2.7, switched off both databases, and ran `ctrlwhy test` on v3.2.9:
+
+```text
+✗ POST /api/v2/links
+    201  →  500   {"error":"An error occurred."}
+    TypeError: Cannot read properties of undefined (reading 'banned')
+      at bannedDomain  server/handlers/validators.handler.js:529
+
+15 requests: 12 the same, 3 changed   2.3 s, no database
+
+POST /api/v2/links and 2 more changed in ee50220 better check if domain or link should be grabbed from cache
+
+  server/handlers/validators.handler.js:524
+  - async function bannedDomain(domain) {
+  -   const isBanned = await query.domain.find({
+  …
+  server/handlers/validators.handler.js:529
+  - if (isBanned) {
+  + if (domain.banned) {
+
+  ✓ With only these changes undone, it is 201 again. Checked by running it.
+
+9 commits searched in 8 runs, 11.7 s. Your folder was not touched.
+```
+
+(Shortened to fit.) On v3.2.10 the same 15 requests pass.
+
+## What makes this work
+
+**It knows what your app made up.** Ids, tokens and times are different on every run. The usual way out is a list of fields to
+ignore, and an ignored field hides real bugs. Ctrl+Why lets a value differ only if your app made it up itself, and only
+consistently: the id you insert must be the id you return. An id that came from the database must still be the same one.
+
+**It notices what your app asks, not only what it answers.** If `POST /orders` still says "ok" but no longer saves the order,
+or looks up the wrong customer, the test fails.
+
+**It turns the clock back**, so a login token recorded in March still works in June.
+
+**It proves it.** The commit and the line are not guessed from the diff. It ran your app without that line, and the old
+answer came back.
+
+## What it works with
+
+Tested by recording real apps, switching off their databases, and replaying:
+
+| | |
+|---|---|
+| **Databases** | PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite |
+| **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, node:sqlite |
+| **ORMs** | Prisma 4, 6 and 7, TypeORM, Drizzle, Knex |
+| **Frameworks** | Express, Fastify, NestJS, Next.js (production build), Hono, Koa |
+| **Other services** | HTTP APIs through fetch, undici, axios or node:http, and DNS |
+| **Node** | 18 and later. JavaScript or TypeScript, ESM or CommonJS |
+
+Not yet: gRPC, HTTP/2 calls to other services, WebSockets, Kafka, and `next dev`. If your app uses one of them, `record`
+says so instead of failing later. [Tell us what you need](https://github.com/DhanushKenkiri/ctrlwhy/issues).
+
+## In CI
 
 ```yaml
 # .github/workflows/ctrlwhy.yml
@@ -123,77 +123,65 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: DhanushKenkiri/ctrlwhy@v0
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx ctrlwhy test --format github
 ```
 
-If a pull request brings back something your team removed on purpose, the reason shows up on that line. Add
-`with: { strict: true }` to fail the check. For a pre-commit hook, run `ctrlwhy guard install`.
+No database service in the workflow. The line that changed an answer is marked on the pull request, with the reason it was
+that way.
 
-![Code that was removed on purpose comes back, and Ctrl+Why flags the exact line with the reason](https://ctrlwhy.web.app/img/check-before-commit.jpg)
+## How it compares
 
-## Use it in your own tool
+| | Ctrl+Why | [Keploy](https://github.com/keploy/keploy) | [nock](https://github.com/nock/nock), [Polly.js](https://github.com/Netflix/pollyjs) | Snapshot tests |
+|---|---|---|---|---|
+| Records requests and database answers | yes | yes | HTTP only | no |
+| When an answer changes, on your machine | commit, line and reason | a diff | a failed test | a diff |
+| How it listens | inside Node | at the network layer, with eBPF | inside your tests | you write the tests |
+| Languages | **Node only** | **any** | JavaScript | most |
 
-Install it with `npm install ctrlwhy`. It has types and no runtime dependencies.
+If your app isn't Node, use Keploy. It does much more than this and does it for every language. We only do one thing: tell you
+what changed an answer.
 
-```js
-import { open, check, tools } from "ctrlwhy";
+## Good to know
 
-const repo = await open("/path/to/repo");
+- **What is in the files.** Requests to your app are kept as they were, with cookies and form fields, and so are the rows your
+  database returned. Record against a development database. Database passwords and the headers sent to other services are never
+  written down, and keys in their URLs and bodies are replaced.
+- **Old commits run with today's `node_modules`.** If the app doesn't start at a commit, that commit is skipped, and if the
+  answer could be in several skipped ones, all of them are named.
+- **It can't always blame a commit.** When the old code gives the new answer too, it says so, and shows what else moved:
+  packages, the Node version, files that git doesn't track.
+- **Your folder is left alone.** Older commits run in a private copy that is deleted afterwards.
+- **No telemetry.** The only thing it reads from the internet is your own pull requests, for the reason, if you have a GitHub
+  or GitLab token. `--no-github` turns that off.
 
-const { lines } = await repo.why({ file: "src/db.ts", line: 4 });
-lines[0].decision?.why[0]?.text;         // the reason, word for word
+[How it works](docs/how-it-works.md) has the details, and all the ways it can be wrong.
 
-const { findings } = await check(repo, { base: "origin/main" });   // for a review bot
-const memory = tools(repo);                                        // for your own agent
+## It started with a line of code
+
+Ctrl+Why began as an answer to "why is this line here?", and still is one. For a line of code, in your terminal, in
+[VS Code](https://marketplace.visualstudio.com/items?itemName=AvethAI.aveth-code), or for your coding agent:
+
+```bash
+ctrlwhy why src/db.ts:4          # the decision behind a line, in the words people wrote
+ctrlwhy check                    # does my change undo something the team decided?
+ctrlwhy connect cursor           # the same for your agent: claude, cursor, codex, windsurf, vscode
 ```
 
-`tools(repo)` gives you a name, a description, a JSON Schema and a `run()` for each question an agent can ask, so it
-drops into any function-calling loop. See the [API](docs/api.md) and the [examples](examples).
-
-## How it works
-
-1. `git blame` finds the commit behind a line, looking past formatting and move commits.
-2. The commit message, its pull request, reviews and linked issues are read for sentences that give a reason, reject
-   an option, or ask something of later changes. This is plain parsing, not a language model.
-3. Those sentences are kept word for word with a link to where they were written. If nobody wrote a reason down, it
-   says so. It never makes one up.
-4. `check` compares your diff with what earlier decisions removed.
-
-That also means it is only as good as your history. On a repo where every commit says "fix", there is not much to
-find.
-
-Everything is stored in `~/.ctrlwhy`. GitHub and GitLab are read only, with your own token, which is never written to disk.
-
-## All commands
-
-| Command | What it does |
-|---|---|
-| `why <file>[:line]` / `why <commit>` | The decision behind code |
-| `context <files...>` | What to know before editing: rules, decisions, reverts, files that change together, who knows them |
-| `search "<question>"` | Search decisions, rules and history |
-| `history <path>` | Decisions that touched a file or folder |
-| `check [--staged] [--base <ref>]` | Check changes against decisions and rules |
-| `rules` / `rules review` / `rules add "…"` | Team rules, learned from agent sessions or added by you |
-| `share` | Commit accepted rules and key decisions as `.ctrlwhy/memory.md` |
-| `connect <agent>` | Connect a coding agent (no agent: list them) |
-| `ci`, `guard install` | Check every pull request, or every commit |
-| `ui` | The app in your browser (localhost only) |
-| `sync`, `status`, `doctor`, `reset` | Housekeeping |
-
-Every command takes `--json`.
+[More about that](docs/history.md), and the [Node API](docs/api.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. The most useful thing you can send is a line in a public repo where Ctrl+Why
-missed the reason or picked the wrong one. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
+The most useful thing you can send is an app where `ctrlwhy record` or `ctrlwhy test` gets it wrong. [CONTRIBUTING.md](CONTRIBUTING.md)
+has the setup.
 
 Thanks to [@llnzfr](https://github.com/llnzfr) for GitLab and Spanish, [@Rynia](https://github.com/Rynia) for Maven
 and Gradle, [@AnkitPorwal04](https://github.com/AnkitPorwal04) for NuGet and Rust,
 [@jayantkjais](https://github.com/jayantkjais) for telling Maven packages apart,
 [@rajumuke-dev](https://github.com/rajumuke-dev) for Dart, Swift, Elixir, Gradle catalogs and central NuGet versions,
 [@2300031984](https://github.com/2300031984) for Conda and [@stefanraito](https://github.com/stefanraito) for Pipenv and French.
-
-If it stopped you from deleting the wrong line, a star helps the next person find it.
 
 ## License
 

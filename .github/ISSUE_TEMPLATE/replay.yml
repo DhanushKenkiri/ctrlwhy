@@ -1,0 +1,15 @@
+name: record or test gets it wrong
+description: A request that can't be replayed, a difference that isn't one, or the wrong commit
+labels: [replay]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What did it print, and what did you expect? }
+    validations: { required: true }
+  - type: input
+    id: stack
+    attributes: { label: Framework, database driver and their versions, placeholder: "Fastify 5, mysql2 3.27, Node 22, Windows" }
+    validations: { required: true }
+  - type: textarea
+    id: file
+    attributes: { label: "The recorded request, if you can share it", description: "From .ctrlwhy/requests. It holds what your database returned, so take out anything private.", render: json }

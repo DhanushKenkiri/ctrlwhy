@@ -1,6 +1,6 @@
 ---
 name: ctrlwhy
-description: Repository memory for coding. Use before changing code you did not write, when code looks odd or redundant, before deleting or "cleaning up" something, before committing, and when the user states a lasting preference ("always…", "never…", "we use X not Y"). Ctrl+Why answers why code is the way it is from git history and pull requests (exact quotes, who decided, what was rejected), lists the team's accepted rules, and checks changes against past decisions.
+description: Repository memory for coding. Use before changing code you did not write, when code looks odd or redundant, before deleting or "cleaning up" something, before committing, and when the user states a lasting preference ("always…", "never…", "we use X not Y"). Ctrl+Why answers why code is the way it is from git history and pull requests (exact quotes, who decided, what was rejected), lists the team's accepted rules, checks changes against past decisions, and replays recorded API requests to show which answers a change altered.
 ---
 
 # Ctrl+Why: the memory of this repository
@@ -15,8 +15,9 @@ sessions. Use it so you do not undo deliberate decisions or repeat known mistake
 2. **When code looks wrong, odd or unused**: ask why before changing or removing it. Odd code is often a
    deliberate fix for a real problem.
 3. **Before committing**: check the change against decisions and rules.
-4. **When the user states a lasting preference**: remember it, with their exact words.
-5. **When asked "why did we…" or "when did we decide…"**: search the memory instead of guessing.
+4. **After changing code in a project with a `.ctrlwhy/requests` folder**: run `ctrlwhy test`. See below.
+5. **When the user states a lasting preference**: remember it, with their exact words.
+6. **When asked "why did we…" or "when did we decide…"**: search the memory instead of guessing.
 
 ## How
 
@@ -44,6 +45,22 @@ ctrlwhy rules add "Use pnpm, not npm" --said "always use pnpm here"
 ```
 
 (If `ctrlwhy` is not installed: `npm install -g ctrlwhy`.)
+
+## Did my change alter an answer?
+
+A `.ctrlwhy/requests` folder holds real requests to this app, with what its databases said. No database is needed:
+
+```bash
+ctrlwhy test                       # replay all of them; exit code 1 when an answer changed
+ctrlwhy test "POST /orders"        # only some of them
+ctrlwhy why "POST /orders" total   # since which commit is that the answer, and why
+```
+
+- When an answer changed that your task should not change, fix the line it names and run it again.
+- When the task was to change that answer, show the user the old and the new one. Run `ctrlwhy accept --why "<their reason>"`
+  only after they say it is right. Never edit or delete files in `.ctrlwhy/requests` to make the test pass.
+- "not recorded" means the app now asks its database something new. The user has to record that request again, with the database
+  running: `ctrlwhy record <start command>`.
 
 ## How to use the answers
 

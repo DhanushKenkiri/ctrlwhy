@@ -2,15 +2,15 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.DhanushKenkiri/ctrlwhy",
   "title": "Ctrl+Why",
-  "description": "Why is this code here? Decisions from git history and pull requests, quoted. Local, no API key.",
+  "description": "Why is this code here, and which commit changed that answer? From git, quoted. Local, no API key.",
   "repository": { "url": "https://github.com/DhanushKenkiri/ctrlwhy", "source": "github" },
   "websiteUrl": "https://ctrlwhy.web.app",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "ctrlwhy",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "transport": { "type": "stdio" },
       "packageArguments": [{ "type": "positional", "value": "mcp" }]
     }
