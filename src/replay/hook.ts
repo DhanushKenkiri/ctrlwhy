@@ -244,10 +244,10 @@ function attach(sock: Tapped, tap: Tap): void {
 }
 
 function listenIn(): void {
-  const heard = (call: Call): void => { say({ t: "call", n: asking()?.n || 0, call }); };
-  watchNames({ heard });
-  watchPrisma({ heard });
-  watchSqlite({ heard });
+  const heard = (call: Call, who: unknown = asking()): void => { say({ t: "call", n: (who as Ctx | undefined)?.n || 0, call }); };
+  watchNames({ heard, who: asking });
+  watchPrisma({ heard, who: asking });
+  watchSqlite({ heard, who: asking });
   const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
   net.Server.prototype.listen = function (this: net.Server, ...a: unknown[]) { return notTheApp(() => listen.apply(this, a)); } as typeof net.Server.prototype.listen;
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
@@ -463,16 +463,18 @@ async function drive(): Promise<void> {
   setTimeout(() => (process as unknown as { reallyExit(n: number): void }).reallyExit(0), 5);
 }
 
+/** What the clock of the app said when the last request was over. It never goes back, or a login could be younger than its token. */
+let clock = 0;
 const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
 const LIMIT = Number(process.env.CTRLWHY_LIMIT) || 10_000;
 
 async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
-  const began = realNow();
+  const began = realNow(), at = Date.parse(r.at), ahead = Math.max(0, clock - at);
   // Both started at the same moment, so a time they wrote down can only be as far apart as they took, and a rounded second.
-  const same = given(r, pairs, () => Math.max(r.took, realNow() - began) + 1100);
+  const same = given(r, pairs, () => ahead + Math.max(r.took, realNow() - began) + 1100);
   const finder = new Finder(r.calls, same, boot);
   said = "";
-  current = { n, at: began, shift: Date.parse(r.at) - began, finder };
+  current = { n, at: began, shift: at + ahead - began, finder };
   const [method, url] = r.request.split(/ ([\s\S]*)/);
   const door = open.get(r.port!) || [...open.values()][0];
   const body = unpackBody(pairs.deep(r.body));
@@ -498,6 +500,7 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
     for (let i = 0; i < 40 && finder.left(); i++) await wait(i < 5 ? 1 : 5);
   } catch (e) { error = (e as Error).message; }
   answered = null;
+  clock = realNow() + current.shift;
   current.done = true;
   const was = clean(r.response, r.varies), now = answer ? clean(answer, r.varies) : null;
   const differs = now ? same.compare(was as unknown as Json, now as unknown as Json) : [];

@@ -9,7 +9,8 @@ let quiet = 0;
 /** What is looked up during `f` belongs to a connection, not to the app. */
 export function notTheApp<T>(f: () => T): T { quiet++; try { return f(); } finally { quiet--; } }
 
-export interface Names { heard?(call: Call): void; find?(ask: string, args: Json | undefined): Call | undefined }
+/** `who`: the request that is asking now. An answer can arrive after that request is over, while another one is open. */
+export interface Names { heard?(call: Call, who?: unknown): void; who?(): unknown; find?(ask: string, args: Json | undefined): Call | undefined }
 
 interface Told { error?: { message: string; code?: string }; told?: Json[] }
 
@@ -37,13 +38,14 @@ export function watchNames(o: Names): void {
           setImmediate(() => { if (e) cb!(e); else cb!(null, ...got!.told!); });
           return {};
         }
+        const who = o.who?.();
         const failed = (e: NodeJS.ErrnoException): Told => ({ error: { message: e.message, code: e.code } });
         if (promised) {
           const p = real.apply(this, a) as Promise<Json>;
-          p.then((v) => o.heard!(call({ told: [v] })), (e: NodeJS.ErrnoException) => o.heard!(call(failed(e))));
+          p.then((v) => o.heard!(call({ told: [v] }), who), (e: NodeJS.ErrnoException) => o.heard!(call(failed(e)), who));
           return p;
         }
-        return real.apply(this, [...given, (e: NodeJS.ErrnoException | null, ...told: Json[]) => { o.heard!(call(e ? failed(e) : { told })); cb!(e, ...told); }]);
+        return real.apply(this, [...given, (e: NodeJS.ErrnoException | null, ...told: Json[]) => { o.heard!(call(e ? failed(e) : { told }), who); cb!(e, ...told); }]);
       };
       // promisify(dns.lookup) gives an object, not the first value, because Node says so in this list.
       for (const s of Object.getOwnPropertySymbols(real)) Object.defineProperty(mine, s, Object.getOwnPropertyDescriptor(real, s)!);

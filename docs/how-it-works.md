@@ -25,7 +25,8 @@ Right after recording, everything is replayed once on the same code. What differ
 `ctrlwhy test` starts your app the same way. Now nothing it opens goes anywhere: the same file answers in the database's own
 protocol, from the recording. So your driver, your ORM and your connection pool are the real ones.
 
-- **The clock** says it is the moment of the recording, so tokens and "created today" still hold.
+- **The clock** says it is the moment of the recording, so tokens and "created today" still hold. It never goes back between two requests, even when
+  your app is slower now than it was then.
 - **Ports** become free ones, so your running app is not in the way.
 - **Requests go one after the other**, in the order they were recorded.
 
@@ -49,6 +50,9 @@ For what your app asks:
 | It asks something the recording has no answer for | fails, and says so |
 
 The third one is a real limit: with recorded rows, nobody can know that your new query returns the same ones.
+
+An answer that changed is asked for once more before anybody is blamed. If it is as recorded the second time, it depends on
+something that comes and goes, such as how fast your computer was. `test` tells you, and doesn't count it.
 
 ## Which commit?
 

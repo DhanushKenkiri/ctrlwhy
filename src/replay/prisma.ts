@@ -28,16 +28,17 @@ export function watchPrisma(o: Names): void {
     if (o.find) { module.exports = { QueryEngine: answering(o.find), version: () => ({ commit: "", version: "" }), getDmmf: () => "{}", debugPanic() { /* nothing to panic about */ } }; return; }
     dlopen.apply(this, a);
     const Real = module.exports?.QueryEngine as EngineClass | undefined;
-    if (Real) module.exports = { ...module.exports, QueryEngine: listening(Real, o.heard!) };
+    if (Real) module.exports = { ...module.exports, QueryEngine: listening(Real, o) };
   } as typeof process.dlopen;
 }
 
-function listening(Real: EngineClass, heard: (c: Call) => void): unknown {
+function listening(Real: EngineClass, o: Names): unknown {
   return function (...a: unknown[]): object {
     const real = new Real(...a);
     const tell = (ask: string, args: Json | undefined, p: Promise<unknown>): void => {
       const call = (answer: Json): Call => ({ to: "prisma", ask, ...(args === undefined ? {} : { with: args }), answer });
-      p.then((s) => heard(call(s === undefined ? null : parse(s))), (e: Error) => heard(call({ rejected: parse(e.message) })));
+      const who = o.who?.();
+      p.then((s) => o.heard!(call(s === undefined ? null : parse(s)), who), (e: Error) => o.heard!(call({ rejected: parse(e.message) }), who));
     };
     return new Proxy(real, {
       get(t, k) {

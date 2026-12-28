@@ -1,21 +1,24 @@
 // SQLite is a file, not a server, so there is no connection to read along on. The app calls it directly, through
 // better-sqlite3 or through Node's own node:sqlite. Both hand out statements with run, get, all and iterate.
+// The sqlite3 package, which answers with callbacks, is in sqlite3.ts.
 import type { Call, Json, Obj } from "./format";
 import type { Names } from "./names";
+import { listenToSqlite3, pretendSqlite3 } from "./sqlite3";
 
 type Fn = (...a: unknown[]) => unknown;
 type Any = Record<string | symbol, unknown>;
 type ErrorClass = new (message: string, code?: string) => Error;
 
-const pack = (v: unknown): Json => {
+export const pack = (v: unknown): Json => {
   if (v === undefined) return { $nothing: true };
   if (typeof v === "bigint") return { $bigint: String(v) };
+  if (v instanceof Date) return v.getTime();
   if (v instanceof Uint8Array) return { $base64: Buffer.from(v).toString("base64") };
   if (Array.isArray(v)) return v.map(pack);
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pack(x)]));
   return v as Json;
 };
-const unpack = (v: Json): unknown => {
+export const unpack = (v: Json): unknown => {
   if (Array.isArray(v)) return v.map(unpack);
   if (!v || typeof v !== "object") return v;
   if ("$nothing" in v) return undefined;
@@ -25,7 +28,7 @@ const unpack = (v: Json): unknown => {
 };
 
 const VERBS = ["run", "get", "all"];
-const args = (a: unknown[]): { with?: Json } => (a.length ? { with: a.map(pack) } : {});
+export const args = (a: unknown[]): { with?: Json } => (a.length ? { with: a.map(pack) } : {});
 
 /** The statement as it is, with an ear on what it gives back. */
 function listenTo(st: Any, sql: string, heard: (c: Call) => void): object {
@@ -48,7 +51,7 @@ function listenTo(st: Any, sql: string, heard: (c: Call) => void): object {
   return me;
 }
 
-const failed = (e: Error & { code?: string; errcode?: number }): Json => ({ error: { message: e.message, ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}) } });
+export const failed = (e: Error & { code?: string; errcode?: number; errno?: number }): Json => ({ error: { message: e.message, ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}), ...(e.errno ? { errno: e.errno } : {}) } });
 
 /** A statement that knows only what was recorded. */
 function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: () => ErrorClass; after?: () => void; database?: unknown }): object {
@@ -79,6 +82,11 @@ export function watchSqlite(o: Names): void {
   const dlopen = process.dlopen as Fn;
   process.dlopen = function (this: unknown, ...a: unknown[]): void {
     const [module, file] = a as [{ exports: Any }, string];
+    if (/(?:node_sqlite3|vscode-sqlite3)\.node$/.test(String(file))) {
+      try { dlopen.apply(this, a); } catch (e) { if (!o.find) throw e; }
+      if (o.find) module.exports = pretendSqlite3(module.exports ?? {}, o.find); else listenToSqlite3(module.exports, o);
+      return;
+    }
     if (!/better[_-]sqlite3(?:\.node|[\\/].*\.node)$/.test(String(file))) { dlopen.apply(this, a); return; }
     if (o.find) { module.exports = better(o.find); return; }
     dlopen.apply(this, a);

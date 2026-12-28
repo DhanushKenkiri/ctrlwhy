@@ -13,7 +13,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -107,6 +107,42 @@ describe("which part of a change", () => {
     const c = R.cut(h), edit = R.likely(c)[0], s = R.shown(h, c, [edit]);
     assert.deepEqual(s.words, ["round", "floor"]);
     assert.equal(R.undo(h, c, [edit]).was.join("\n"), "const r = (n) => Math.round(n * 100) / 100;");
+  });
+});
+
+describe("the sqlite3 package", () => {
+  // Its native half answers later, from another thread. This one does the same with a list of rows.
+  const addon = () => {
+    class Statement { constructor(_db, sql, cb) { Object.defineProperty(this, "sql", { value: sql }); this.bad = /nothing/.test(sql); if (this.bad) setImmediate(() => cb.call(this, Object.assign(new Error("SQLITE_ERROR: no such table: nothing"), { errno: 1, code: "SQLITE_ERROR" }))); } }
+    const later = (f) => function (...a) { const cb = a.pop(); if (!this.bad) setImmediate(() => f.call(this, cb)); return this; };
+    Object.assign(Statement.prototype, {
+      run: later(function (cb) { this.lastID = 7; this.changes = 1; cb.call(this, null); }), get: later(function (cb) { cb.call(this, null, { id: 1 }); }), all: later(function (cb) { cb.call(this, null, [{ id: 1 }, { id: 2 }]); }),
+      each(...a) { const done = a.pop(), row = a.pop(); setImmediate(() => { row.call(this, null, { id: 1 }); done.call(this, null, 1); }); return this; }, bind(...a) { this.bound = a; return this; },
+    });
+    class Database { exec(_sql, cb) { setImmediate(() => cb.call(this, null)); return this; } }
+    return { Statement, Database, OPEN_CREATE: 4 };
+  };
+  const use = async (a) => {
+    const db = new a.Database("x.db", () => {}), out = [], ask = (verb, sql, ...args) => new Promise((ok) => new a.Statement(db, sql, (e) => e && ok(e.code))[verb](...args, function (e, x) { ok(e ? e.code : verb === "run" ? [this.lastID, this.changes] : x); }));
+    out.push(await ask("run", "INSERT INTO t VALUES (?)", [new Date(5)]), await ask("get", "SELECT 1 WHERE id = ?", 1), await ask("all", "SELECT 2"), await ask("get", "SELECT * FROM nothing", 3));
+    out.push(await new Promise((ok) => { const rows = []; new a.Statement(db, "SELECT 3").each((_e, r) => rows.push(r), (_e, n) => ok([rows, n])); }));
+    out.push(await new Promise((ok) => db.exec("CREATE TABLE t (id)", (e) => ok(e))));
+    return out;
+  };
+
+  it("is written down for the request that asked, and gives the same answers without a file", async () => {
+    const calls = [];
+    let open = 1;
+    const real = addon();
+    R.listenToSqlite3(real, { who: () => open, heard: (c, who) => calls.push({ ...c, who }) });
+    const went = use(real);
+    open = 2;                                // the next request is open by the time the first answer arrives
+    const was = await went;
+    assert.deepEqual(was, [[7, 1], { id: 1 }, [{ id: 1 }, { id: 2 }], "SQLITE_ERROR", [[{ id: 1 }], 1], null]);
+    assert.equal(calls[0].who, 1);
+    assert.deepEqual(calls.map((c) => [c.ask, c.with]), [["INSERT INTO t VALUES (?)", [[5]]], ["SELECT 1 WHERE id = ?", [1]], ["SELECT 2", undefined], ["SELECT * FROM nothing", [3]], ["SELECT 3", undefined], ["CREATE TABLE t (id)", undefined]]);
+    const without = R.pretendSqlite3({ OPEN_CREATE: 4 }, (ask, args) => calls.find((c) => c.ask === ask && JSON.stringify(c.with) === JSON.stringify(args)));
+    assert.deepEqual(await use(without), was);
   });
 });
 
@@ -331,6 +367,8 @@ http.createServer(async (req, res) => {
   if (url.pathname === "/notes") return send({ notes: await query("SELECT id, text, at FROM notes ORDER BY id"), code: randomBytes(4).toString("base64url").slice(0, 5), now: new Date().toISOString() });
   if (url.pathname === "/people") return send((await query("SELECT name FROM people WHERE id = $1", [url.searchParams.get("id")]))[0]);
   if (url.pathname === "/cache") return require("node:net").connect(1, "127.0.0.1").on("error", (e) => send({ cache: "off", why: e.code }));
+  if (url.pathname === "/login") { if (process.env.SLOW) await new Promise((ok) => setTimeout(ok, 1500)); global.token = Date.now(); return send({ ok: true }); }
+  if (url.pathname === "/me") return send({ old: Date.now() >= global.token, first: !process.env.ONCE || !require("node:fs").existsSync(process.env.ONCE) || require("node:fs").unlinkSync(process.env.ONCE) });
   if (url.pathname === "/add") { await query("INSERT INTO notes (text) VALUES ($1)", [url.searchParams.get("text")]); return send({ ok: true }, 201); }
   send({ error: "not found" }, 404);
 }).listen(process.env.APP_PORT);
@@ -400,6 +438,22 @@ http.createServer(async (req, res) => {
     const t = await start(["test"], { PGPORT: String(db.port), APP_PORT: String(await free()) });
     assert.equal(t.code, 0, t.out);
     assert.match(t.out, /7 requests: 7 the same/);
+  });
+
+  it("never lets the clock go back, and doesn't count what is as recorded when asked again", async () => {
+    const env = async (more) => ({ PGPORT: String(db.port), APP_PORT: String(await free()), ...more });
+    traffic(`for (const u of ["/login", "/me"]) await (await fetch(at + u)).text();`);
+    const r = await start(["record", "--add", "--with", "node traffic.mjs", "node", "app.js"], await env());
+    assert.equal(r.code, 0, r.out);
+    const slow = await start(["test"], await env({ SLOW: "1" }));
+    assert.equal(slow.code, 0, slow.out);
+    assert.match(slow.out, /9 requests: 9 the same/);
+    const once = path.join(dir, "..", "once-" + path.basename(dir));
+    fs.writeFileSync(once, "");
+    const t = await start(["test"], await env({ ONCE: once }));
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /! GET \/me answered as recorded when it was asked again, so this is not counted: first/);
+    assert.match(t.out, /9 requests: 9 the same/);
   });
 
   it("says when it isn't the code", async () => {

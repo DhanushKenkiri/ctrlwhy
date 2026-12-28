@@ -86,7 +86,8 @@ const failure = (p: Played, cwd: string, c: Paint): string => {
   const t = trouble(p.output, fs.realpathSync(cwd));
   return `${c.coral("✗")} ${p.why}\n${t ? troubleLines(t).map((l) => `    ${l}`).join("\n") : tailOf(p.output, c)}`;
 };
-const tailOf = (s: string, c: Paint): string => s.trim().split("\n").slice(-12).map((l) => c.dim("  │ ") + l.slice(0, 200)).join("\n");
+/** The end of what the app said, without the lines of the stack that are not in its own files: they would push out the error itself. */
+const tailOf = (s: string, c: Paint): string => s.trim().split("\n").filter((l) => l.trim() && !/^\s+at .*(?:node_modules|\(?node:)|^Node\.js v\d/.test(l)).slice(-12).map((l) => c.dim("  │ ") + l.slice(0, 200)).join("\n");
 
 interface Project { dir: string; cwd: string; app: App; tests: Test[] }
 function project(): Project {
@@ -130,9 +131,29 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     else line(failure(played, p.cwd, c));
     return 2;
   }
+  const fails = (r: Played) => (t: Test): boolean => ["changed", "asks", ...(flags.strict ? ["reads"] : [])].includes(verdict(r.results.get(t.n), t));
+  let failing = chosen.filter(fails(played)).map((t) => t.n);
+  // An answer that is as recorded when asked again was not changed by anybody. Saying otherwise would send you looking for nothing.
+  const unsteady: Array<{ t: Test; was: string }> = [];
+  if (failing.length) {
+    const st = status();
+    st.say("Asking once more…");
+    const again = await play(p.cwd, p.dir, p.app, { last: Math.max(...failing) });
+    st.end();
+    for (const t of chosen) {
+      const first = played.results.get(t.n), second = again.results.get(t.n);
+      if (!first || !second || !failing.includes(t.n) || fails(again)(t)) continue;
+      unsteady.push({ t, was: explain(first, 1)[0] || "" });
+      played.results.set(t.n, second);
+    }
+    failing = failing.filter((n) => !unsteady.some((u) => u.t.n === n));
+  }
   const s = count(chosen, played.results);
-  const failing = chosen.filter((t) => ["changed", "asks", ...(flags.strict ? ["reads"] : [])].includes(verdict(played.results.get(t.n), t))).map((t) => t.n);
-  if (!quiet) { for (const l of results(chosen, played, c)) line(l); line(summary(chosen, played, c, ms)); }
+  if (!quiet) {
+    for (const l of results(chosen, played, c)) line(l);
+    for (const u of unsteady) line(`${c.coral("!")} ${u.t.r.request} ${c.dim(`answered as recorded when it was asked again, so this is not counted: ${u.was}`)}`);
+    line(summary(chosen, played, c, ms));
+  }
   let found: Found | undefined;
   const stories = new Map<Cause, Story>();
   if (failing.length && !flags["no-find"]) {
@@ -149,7 +170,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
       } finally { st.end(); }
     }
   }
-  if (quiet) { line(JSON.stringify(asJson(chosen, played, s, found, stories), null, 2)); return failing.length ? 1 : 0; }
+  if (quiet) { line(JSON.stringify({ ...asJson(chosen, played, s, found, stories), unsteady: unsteady.map((u) => ({ request: u.t.r.request, was: u.was })) }, null, 2)); return failing.length ? 1 : 0; }
   if (found) {
     line();
     for (const l of foundLines(found, stories, p.tests, c)) line(l);
@@ -165,7 +186,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   return failing.length ? 1 : 0;
 }
 
-function asJson(tests: Test[], p: Played, s: ReturnType<typeof count>, f: Found | undefined, stories: Map<Cause, Story>): unknown {
+function asJson(tests: Test[], p: Played, s: ReturnType<typeof count>, f: Found | undefined, stories: Map<Cause, Story>): object {
   const name = (n: number): string => tests.find((t) => t.n === n)?.r.request || String(n);
   const told = (t: Story["before"]): unknown => t && { commit: t.commit.sha, title: t.title, author: t.commit.author, at: t.commit.at, pr: t.pr, url: t.url, quote: t.quote?.text || t.words };
   return {

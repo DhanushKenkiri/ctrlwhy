@@ -43,6 +43,8 @@ a second or two. If something did, it goes looking:
 - **which line, down to the word**, by putting pieces of that commit back until the old answer returns
 - **why it was that way**, quoted from the commit or pull request that wrote the old line, if anybody wrote it down
 
+It is `git bisect` that already has the test, the database and the good commit.
+
 Was the change meant? `ctrlwhy accept --why "Prices include tax now"` keeps the new answer, and the reason is shown the
 next time somebody changes it.
 
@@ -133,8 +135,8 @@ Tested by recording real apps, switching off their databases, and replaying:
 | | |
 |---|---|
 | **Databases** | PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite |
-| **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, node:sqlite |
-| **ORMs** | Prisma 4, 6 and 7, TypeORM, Drizzle, Knex |
+| **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, sqlite3, node:sqlite |
+| **ORMs** | Prisma 4, 6 and 7, TypeORM, Sequelize, Drizzle, Knex |
 | **Frameworks** | Express, Fastify, NestJS, Next.js (production build), Hono, Koa |
 | **Other services** | HTTP APIs through fetch, undici, axios or node:http, and DNS |
 | **Node** | 18 and later. JavaScript or TypeScript, ESM or CommonJS |
