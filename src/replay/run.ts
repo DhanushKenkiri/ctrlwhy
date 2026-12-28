@@ -123,6 +123,7 @@ export async function play(cwd: string, dir: string, app: App, o: { last?: numbe
     if (code !== undefined) { tail.read(); break; }
     if (Date.now() - latest > patience) break;
   }
+  await Promise.race([run.exited, new Promise((ok) => setTimeout(ok, end ? 400 : 0))]);
   await run.stop();
   tail.stop();
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still open for a moment on Windows */ }

@@ -105,6 +105,15 @@ export function pretty(v: Json | undefined, indent = "", width = 110): string {
   const flat = inline(v);
   if (v === null || typeof v !== "object" || flat.length + indent.length <= width) return flat;
   const next = indent + "  ";
+  if (Array.isArray(v) && v.every((x) => x === null || typeof x !== "object")) {
+    const lines = [next];
+    v.forEach((x, i) => {
+      const s = JSON.stringify(x) + (i < v.length - 1 ? "," : "");
+      if (lines[lines.length - 1].length > next.length && lines[lines.length - 1].length + s.length + 1 > width) lines.push(next);
+      lines[lines.length - 1] += (lines[lines.length - 1].length > next.length ? " " : "") + s;
+    });
+    return `[\n${lines.join("\n")}\n${indent}]`;
+  }
   if (Array.isArray(v)) return `[\n${v.map((x) => next + pretty(x, next, width)).join(",\n")}\n${indent}]`;
   const keys = Object.keys(v).filter((k) => v[k] !== undefined);
   return `{\n${keys.map((k) => `${next}${JSON.stringify(k)}: ${pretty(v[k], next, width)}`).join(",\n")}\n${indent}}`;

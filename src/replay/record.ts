@@ -128,7 +128,7 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[]):
       const res = p.results.get(t.n);
       const r = t.r;
       const before = JSON.stringify([r.varies, r.skip, r.calls.length]);
-      if (!res || !res.answer) r.skip = res?.error || p.why || "It was not answered.";
+      if (!res || !res.answer) r.skip = res?.error || (res ? "It was not answered." : p.why) || "It was not answered.";
       else if (res.seen.unknown.length) r.skip = `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`;
       else if (res.differs.some((d) => d.at === "status")) r.skip = `It answered ${res.answer.status} instead of ${r.response.status} when replayed.`;
       else if (round < 2) {

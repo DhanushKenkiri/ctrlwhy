@@ -11,6 +11,7 @@ import { packBody, unpackBody, type Answer, type App, type Call, type Json, type
 import { Finder, given, type Asked, type Seen } from "./find";
 import { Pairs, Same, type Difference } from "./same";
 import { WIRES } from "./wire/all";
+import { watchKeys } from "./wire/keys";
 import type { Actor, Context, Listener, Stage, Wire } from "./wire/wire";
 
 export interface Result {
@@ -27,7 +28,7 @@ const mode = process.env.CTRLWHY_HOOK as "record" | "replay" | undefined;
 const out = process.env.CTRLWHY_OUT || "";
 const HEADER = "x-ctrlwhy-request";
 
-interface Ctx { n: number; at: number; shift: number; finder?: Finder; idle?: () => void }
+interface Ctx { n: number; at: number; shift: number; finder?: Finder; done?: boolean }
 
 const flights = new AsyncLocalStorage<Ctx>();
 const realNow = Date.now.bind(Date);
@@ -53,6 +54,14 @@ function serving(): void {
 
 const RAW = Symbol("ctrlwhy");
 let count = 0;
+const active = new Set<Ctx>();
+
+/** The request that is being answered right now. A driver with a queue of its own can lose track of it, or still be at the last one. */
+function asking(): Ctx | undefined {
+  const c = flights.getStore();
+  if (c && !c.done) return c;
+  return active.size === 1 ? active.values().next().value : c;
+}
 
 function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean, args: unknown[]): boolean {
   const [event, req, res] = args as [string, nodeHttp.IncomingMessage & { [RAW]?: true }, nodeHttp.ServerResponse];
@@ -68,7 +77,11 @@ function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean,
     const i = req.rawHeaders.findIndex((h, k) => k % 2 === 0 && h.toLowerCase() === HEADER);
     if (i >= 0) req.rawHeaders.splice(i, 2);
     ctx = current;
-  } else ctx = { n: ++count, at: realNow(), shift: 0 };
+  } else {
+    ctx = { n: ++count, at: realNow(), shift: 0 };
+    active.add(ctx);
+    res.once("close", () => { ctx.done = true; active.delete(ctx); });
+  }
 
   const got: Buffer[] = [], sent: Buffer[] = [];
   const push = req.push;
@@ -156,6 +169,16 @@ function optionsOf(args: unknown[]): net.TcpNetConnectOpts & { path?: string } {
   return { port: Number(x), host: typeof y === "string" ? y : "localhost" };
 }
 
+/** The fast way to read a socket: Node writes into one buffer and calls back, and the stream never sees the bytes. */
+interface Fast { cb: symbol; buffer: () => Uint8Array }
+function fast(sock: net.Socket): Fast | null {
+  const all = Object.getOwnPropertySymbols(sock), o = sock as unknown as Record<symbol, unknown>;
+  const at = (name: string): symbol | undefined => all.find((x) => x.description === name);
+  const cb = at("kBufferCb"), buffer = at("kBuffer"), make = at("kBufferGen");
+  if (!cb || typeof o[cb] !== "function") return null;
+  return { cb, buffer: () => (make && typeof o[make] === "function" ? (o[make] as () => Uint8Array)() : o[buffer!] as Uint8Array) };
+}
+
 const TAP = Symbol("ctrlwhy.tap");
 interface Tap { host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
 type Tapped = net.Socket & { [TAP]?: Tap; [ACT]?: Acting; encrypted?: boolean };
@@ -179,7 +202,7 @@ function attach(sock: Tapped, tap: Tap): void {
   const hear = (side: 0 | 1, b: Buffer): void => {
     if (tap.off || sock[TAP] !== tap || !b.length) return;
     try {
-      const ctx = flights.getStore();
+      const ctx = asking();
       if (!tap.listener) {
         tap.early.push([side, Buffer.from(b), ctx]);
         const port = Number(tap.host.split(":").pop());
@@ -192,6 +215,7 @@ function attach(sock: Tapped, tap: Tap): void {
     } catch (e) {
       tap.off = true;                    // reading along must never hurt the app
       say({ t: "cannot", what: `a message to ${tap.host} (${(e as Error).message})` });
+      if (process.env.CTRLWHY_DEBUG) console.error((e as Error).stack, side, b.toString("hex").slice(0, 4000));
     }
   };
   const bytes = (c: unknown, enc: unknown): Buffer => (typeof c === "string" ? Buffer.from(c, typeof enc === "string" ? enc as BufferEncoding : "utf8") : c instanceof Uint8Array ? Buffer.from(c.buffer, c.byteOffset, c.byteLength) : Buffer.alloc(0));
@@ -200,6 +224,12 @@ function attach(sock: Tapped, tap: Tap): void {
   sock.write = function (this: net.Socket, ...a: unknown[]) { hear(0, bytes(a[0], a[1])); return (write as (...x: unknown[]) => boolean).apply(this, a); } as typeof sock.write;
   sock.end = function (this: net.Socket, ...a: unknown[]) { if (a[0] && typeof a[0] !== "function") hear(0, bytes(a[0], a[1])); return (end as (...x: unknown[]) => net.Socket).apply(this, a); } as typeof sock.end;
   sock.push = function (this: net.Socket, c: unknown, enc?: BufferEncoding) { if (c) hear(1, bytes(c, enc)); return push.call(this, c, enc); } as typeof sock.push;
+  const quick = fast(sock);
+  if (quick) {
+    const o = sock as unknown as Record<symbol, (n: number, b: Uint8Array) => unknown>;
+    const cb = o[quick.cb];
+    o[quick.cb] = function (this: unknown, n: number, b: Uint8Array) { if (n > 0) hear(1, Buffer.from(b.buffer, b.byteOffset, n)); return cb.call(this, n, b); };
+  }
   sock.once("close", () => { if (sock[TAP] === tap) { try { tap.listener?.close(); } catch { /* it was cut short */ } } });
 }
 
@@ -223,6 +253,26 @@ function listenIn(): void {
 const ACT = Symbol("ctrlwhy.act");
 interface Acting { actor?: Actor; stage: Stage; to: Tapped; wire?: Wire }
 
+const HELD = Symbol("ctrlwhy.held");
+/** Gives the app bytes the way it asked to read them. */
+function hand(sock: Tapped & { [HELD]?: Buffer[] | null }, b: Buffer): void {
+  const quick = fast(sock);
+  if (!quick) { sock.push(b); return; }
+  if (sock[HELD] === undefined) {
+    sock[HELD] = null;
+    const { pause, resume } = sock;
+    sock.pause = function () { sock[HELD] ||= []; return pause.call(sock); };
+    sock.resume = function () { const list = sock[HELD]; sock[HELD] = null; for (const x of list || []) hand(sock, x); return resume.call(sock); };
+  }
+  while (b.length) {
+    if (sock[HELD]) { sock[HELD]!.push(b); return; }
+    const into = quick.buffer(), n = Math.min(into.length, b.length);
+    into.set(b.subarray(0, n));
+    b = b.subarray(n);
+    if ((sock as unknown as Record<symbol, (n: number, x: Uint8Array) => unknown>)[quick.cb](n, into) === false) sock[HELD] ||= [];
+  }
+}
+
 /** A socket that is connected to nobody: what the app writes is answered from the recording. */
 function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): void {
   const inContext = new AsyncResource("CTRLWHY");
@@ -231,7 +281,7 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
   sock[ACT] = acting;
   let open = false;
   const waiting: Buffer[] = [];
-  const deliver = (b: Buffer): void => { setImmediate(() => inContext.runInAsyncScope(() => { if (!acting.to.destroyed) acting.to.push(b); })); };
+  const deliver = (b: Buffer): void => { setImmediate(() => inContext.runInAsyncScope(() => { if (!acting.to.destroyed) hand(acting.to, b); })); };
   if (!shared) {
     acting.stage = {
       send: (b) => { if (open || acting.to !== sock) deliver(b); else waiting.push(b); },
@@ -304,7 +354,7 @@ function playAll(): void {
     const more = args.find((x, i) => i > 0 && x && typeof x === "object") as object | undefined;
     const all = { ...o, ...more } as typeof o;
     const cb = args.find((x) => typeof x === "function") as (() => void) | undefined;
-    const s = new net.Socket() as Tapped;
+    const s = new net.Socket((all as { onread?: object }).onread ? { onread: (all as { onread?: object }).onread } as never : undefined) as Tapped;
     if (cb) s.once("secureConnect", cb);
     const under = all.socket;
     pretend(s, under?.[ACT]?.stage.host || hostOf(all as never), true, under?.[ACT]);
@@ -334,7 +384,7 @@ let answered: ((a: Answer) => void) | null = null;
 const open = new Map<number, { port: number; secure: boolean }>();
 let started = false;
 
-const finderOf = (ctx: Context): Finder => (ctx as Ctx | undefined)?.finder || (current?.finder && !flights.getStore() ? current.finder : boot);
+const finderOf = (ctx: Context): Finder => { const c = ctx as Ctx | undefined; return (c && c !== current && current ? current : c || current)?.finder || boot; };
 
 function listening(server: nodeHttp.Server): void {
   const a = server.address();
@@ -352,6 +402,8 @@ async function drive(): Promise<void> {
   const pairs = new Pairs();
   for (const { n, r } of tests) say(await one(n, r, pairs));
   say({ t: "end", boot: boot.seen });
+  // Nothing after this matters, and leaving is quicker than being stopped from outside.
+  setTimeout(() => (process as unknown as { reallyExit(n: number): void }).reallyExit(0), 5);
 }
 
 const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
@@ -435,5 +487,6 @@ if (mode === "record" && out) {
   boot = new Finder(calls, new Same());
   turnBackTheClock(Date.parse(app.at) - realNow());
   playAll();
+  watchKeys();
   syncBuiltinESMExports();
 }
