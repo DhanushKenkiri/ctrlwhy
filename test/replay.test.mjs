@@ -1,0 +1,384 @@
+// Recording and replaying: the parts one by one, then whole runs against a small app. None of it needs a database.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import { createRequire } from "node:module";
+import * as path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { buildSync } from "esbuild";
+import { CLI, ROOT, tempDir } from "./fixture.mjs";
+
+const work = tempDir("replay");
+const inside = path.join(work, "inside.cjs");
+buildSync({
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
+});
+const R = createRequire(import.meta.url)(inside);
+after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
+
+const run = (cwd, args, env = {}) => {
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 100_000, windowsHide: true, env: { ...process.env, CTRLWHY_GITHUB: "off", NO_COLOR: "1", GITHUB_STEP_SUMMARY: "", GITHUB_ACTIONS: "", ...env } });
+  return { code: r.status, out: r.stdout + r.stderr, text: r.stdout };
+};
+const git = (cwd, ...args) => { const r = spawnSync("git", ["-c", "user.name=Kim", "-c", "user.email=kim@example.com", ...args], { cwd, encoding: "utf8", windowsHide: true }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+
+describe("when two answers are the same", () => {
+  const differs = (was, now, o = {}) => { const s = new R.Same(new R.Pairs(), () => 1500, new Set(o.made)); if (o.given) s.know(o.given); return s.compare(was, now).map((d) => d.at); };
+
+  it("lets ids, tokens and times differ that the app made up", () => {
+    const at = Date.now();
+    assert.deepEqual(differs(
+      { id: randomUUID(), key: randomBytes(16).toString("hex"), at: new Date(at).toISOString(), ms: at, total: 3 },
+      { id: randomUUID(), key: randomBytes(16).toString("hex"), at: new Date(at + 900).toISOString(), ms: at + 900, total: 3 }), []);
+  });
+
+  it("still sees another number, word, status or time", () => {
+    assert.deepEqual(differs({ total: 54.56, name: "Mug", at: "2026-01-01T10:00:00Z" }, { total: 54.55, name: "Cup", at: "2026-01-01T10:05:00Z" }), ["total", "name", "at"]);
+    assert.deepEqual(differs({ list: [1, 2], a: 1 }, { list: [1], b: 1 }), ["list[1]", "a", "b"]);
+  });
+
+  it("sees an id that belongs to somebody else", () => {
+    const [mine, theirs] = [randomUUID(), randomUUID()];
+    // It came from the database, so the app did not make it up.
+    assert.deepEqual(differs({ owner: mine }, { owner: theirs }, { given: [{ id: mine }, { id: theirs }] }), ["owner"]);
+    // Two places that held the same id now hold two different ones.
+    assert.deepEqual(differs({ id: mine, parent: mine }, { id: randomUUID(), parent: randomUUID() }), ["parent"]);
+  });
+
+  it("accepts a short code only when it was learned", () => {
+    assert.deepEqual(differs({ code: "qzKqqr" }, { code: "h3Lm0a" }), ["code"]);
+    assert.deepEqual(differs({ code: "qzKqqr", link: "http://localhost/qzKqqr" }, { code: "h3Lm0a", link: "http://localhost/h3Lm0a" }, { made: ["qzKqqr"] }), []);
+    assert.deepEqual(R.madeUp("/r/qzKqqr", "/r/h3Lm0a"), ["qzKqqr"]);
+  });
+
+  it("reads a signed cookie, whatever its signature looks like", () => {
+    // Base64 has a "/" now and then. That once cut the two texts into a different number of pieces.
+    const cookie = (user, at) => {
+      const s = Buffer.from(JSON.stringify([randomBytes(24).toString("base64url"), user])).toString("base64");
+      return `session_id=@app/session:v1.${s}.${createHmac("sha256", randomBytes(8)).update(s).digest("base64").replace(/=+$/, "")}; Path=/; Expires=${new Date(at).toUTCString()}; HttpOnly`;
+    };
+    for (let i = 0; i < 400; i++) {
+      const at = Date.now();
+      assert.deepEqual(differs({ c: cookie("ann", at) }, { c: cookie("ann", at + 1000) }), []);
+      assert.equal(R.faceless(cookie("ann", at)).replace(/hex|ulid|jwt/g, "token"), R.faceless(cookie("ann", at + 1000)).replace(/hex|ulid|jwt/g, "token"));
+    }
+    assert.deepEqual(differs({ c: cookie("ann", 0) }, { c: cookie("bob", 0) }), ["c"]);
+  });
+
+  it("opens JSON that is kept in a string", () => {
+    assert.deepEqual(differs({ v: JSON.stringify({ id: randomUUID(), n: 1 }) }, { v: JSON.stringify({ id: randomUUID(), n: 1 }) }), []);
+    assert.deepEqual(differs({ v: JSON.stringify({ id: randomUUID(), n: 1 }) }, { v: JSON.stringify({ id: randomUUID(), n: 2 }) }), ["v"]);
+  });
+});
+
+describe("what an app asks", () => {
+  it("tells reading from writing", () => {
+    const w = (to, ask) => R.writes({ to, ask });
+    for (const q of ["SELECT 1", "  select * from t", "WITH a AS (SELECT 1) SELECT * FROM a", "SHOW TABLES"]) assert.equal(w("postgres", q), false, q);
+    for (const q of ["INSERT INTO t VALUES (1)", "update t set a=1", "WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a"]) assert.equal(w("postgres", q), true, q);
+    assert.equal(w("redis", "GET"), false);
+    assert.equal(w("redis", "SET"), true);
+    assert.equal(w("http", "GET https://api.example.com/x"), false);
+    assert.equal(w("http", "POST https://api.example.com/x"), true);
+  });
+
+  it("keeps other services' secrets out of the file", () => {
+    assert.match(R.hideInUrl("https://a.example/x?api_key=abc123&q=mug"), /^https:\/\/a\.example\/x\?api_key=hidden-\w+&q=mug$/);
+    const v = R.hideInBody({ client_secret: "very secret", note: `use sk_${"live"}_abcdefghijklmnop`, access_token: "t", qty: 2 });
+    assert.ok(!JSON.stringify(v).includes("very secret") && !/sk_live_/.test(JSON.stringify(v)));
+    assert.equal(v.qty, 2);
+  });
+});
+
+describe("which part of a change", () => {
+  it("finds the smallest set that matters", async () => {
+    const all = Array.from({ length: 40 }, (_, i) => i);
+    let tries = 0;
+    assert.deepEqual(await R.smallest(all, async (x) => { tries++; return x.includes(17); }), [17]);
+    assert.ok(tries < 16, `${tries} tries`);
+    assert.deepEqual(await R.smallest(all, async (x) => x.includes(3) && x.includes(31)), [3, 31]);
+  });
+
+  it("offers the swapped word first", () => {
+    const h = { file: "a.js", at: 1, wasAt: 1, was: ["const r = (n) => {", "  const c = Math.round(n * 100);", "  return c / 100;", "};"], now: ["const r = (n) => Math.floor(n * 100) / 100;"] };
+    const c = R.cut(h), edit = R.likely(c)[0], s = R.shown(h, c, [edit]);
+    assert.deepEqual(s.words, ["round", "floor"]);
+    assert.equal(R.undo(h, c, [edit]).was.join("\n"), "const r = (n) => Math.round(n * 100) / 100;");
+  });
+});
+
+describe("the app's own error", () => {
+  it("points at the first place in the project's files", () => {
+    const at = path.join(work, "server.js");
+    const said = `booting\nTypeError: Cannot read properties of undefined (reading 'banned')\n    at Array.map (<anonymous>)\n    at run (${path.join(work, "node_modules", "x", "i.js")}:3:4)\n    at async check (${at}:12:9)\n    at node:internal/x:1:1\n`;
+    assert.deepEqual(R.trouble(said, fs.realpathSync(work)), { message: "TypeError: Cannot read properties of undefined (reading 'banned')", file: "server.js", line: 12, in: "check" });
+    assert.equal(R.trouble("all good\nlistening", work), undefined);
+  });
+
+  it("reads a stack that a logger put into one line of JSON", () => {
+    const at = path.join(fs.realpathSync(work), "a.js");
+    const t = R.trouble(JSON.stringify({ level: "error", err: { stack: `Error: no such order\n    at find (${at}:7:1)` } }), fs.realpathSync(work));
+    assert.equal(t.line, 7);
+    assert.match(t.message, /no such order/);
+  });
+});
+
+describe("starting an app", () => {
+  it("runs the script of npm start without npm, unless there is more to it", () => {
+    const d = tempDir("direct");
+    const pkg = (scripts) => fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: "x", scripts }));
+    pkg({ start: "node server.js", dev: "tsx watch a.ts" });
+    assert.equal(R.direct(["npm", "start"], d).script, "node server.js");
+    assert.equal(R.direct(["npm", "run", "dev", "--", "--port=1"], d).script, "tsx watch a.ts --port=1");
+    assert.equal(R.direct(["node", "server.js"], d), null);
+    pkg({ start: "node server.js", prestart: "node make.js" });
+    assert.equal(R.direct(["npm", "start"], d), null);
+  });
+
+  it("knows when it runs from built files", async () => {
+    const d = tempDir("built");
+    const pkg = (scripts) => fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: "x", scripts }));
+    const all = async (f) => f, none = async () => [];
+    pkg({ build: "tsc", start: "node dist/main.js" });
+    fs.mkdirSync(path.join(d, "dist")); fs.writeFileSync(path.join(d, "dist/main.js"), "");
+    assert.equal(await R.buildFor(["npm", "start"], d, all), "npm run build");
+    assert.equal(await R.buildFor(["npm", "start"], d, none), undefined);
+    pkg({ build: "next build", start: "next start" });
+    assert.equal(await R.buildFor(["npm", "start"], d, none), "npm run build");
+    pkg({ build: "tsc", start: "npm run build && node dist/main.js" });
+    assert.equal(await R.buildFor(["npm", "start"], d, all), undefined);
+  });
+});
+
+describe("the demo: from a changed answer to the reason", () => {
+  let dir;
+  before(async () => { dir = await R.makeDemo(fs.mkdtempSync(path.join(work, "demo-"))); });
+
+  it("names the commit, the line, the word and why it was that way", () => {
+    const r = run(dir, ["test"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.text, /✗ POST \/orders\n\s+total\s+54\.56\s+→\s+54\.55/);
+    assert.match(r.text, /5 requests: 4 the same, 1 changed/);
+    assert.match(r.text, /POST \/orders changed in [0-9a-f]{7} Simplify the money helpers\n\s+Sam/);
+    assert.match(r.text, /money\.js:2/);
+    assert.match(r.text, /With only round back in place of floor, it is 54\.56 again/);
+    assert.match(r.text, /Why it was that way: [0-9a-f]{7} Round order totals to the nearest cent/);
+    assert.match(r.text, /the payment provider rejects an order when its total and ours differ/);
+    assert.equal(git(dir, "status", "--porcelain"), "", "the folder is left alone");
+    assert.equal(git(dir, "worktree", "list").split("\n").length, 1, "no private copy stays behind");
+  });
+
+  it("says the same as JSON", () => {
+    const v = JSON.parse(run(dir, ["test", "--json"]).text);
+    assert.equal(v.ok, false);
+    assert.equal(v.causes.length, 1);
+    const x = v.causes[0];
+    assert.deepEqual([x.title, x.author, x.proven, x.lines[0].file, x.lines[0].line, x.lines[0].words], ["Simplify the money helpers", "Sam", true, "money.js", 2, ["round", "floor"]]);
+    assert.equal(x.commit, git(dir, "log", "-1", "--format=%H", "--grep=Simplify the money"));
+    assert.match(x.whyBefore.quote, /payment provider/);
+  });
+
+  it("marks the line on a pull request", () => {
+    const summary = path.join(work, "summary.md");
+    fs.writeFileSync(summary, "");
+    const r = run(dir, ["test", "--format", "github"], { GITHUB_STEP_SUMMARY: summary });
+    assert.match(r.text, /^::error file=money\.js,line=2,title=This line changes an answer::POST \/orders: total/m);
+    assert.match(fs.readFileSync(summary, "utf8"), /Simplify the money helpers/);
+  });
+
+  it("answers since when, for one field", () => {
+    const r = run(dir, ["why", "POST /orders", "total"]);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.text, /POST \/orders total is 54\.55[\s\S]*It was 54\.56 before[\s\S]*changed in [0-9a-f]{7} Simplify the money helpers/);
+  });
+
+  it("looks at one request, and can leave the search out", () => {
+    const one = run(dir, ["test", "GET /products"]);
+    assert.equal(one.code, 0, one.out);
+    assert.match(one.text, /1 request: 1 the same/);
+    const fast = run(dir, ["test", "--no-find"]);
+    assert.equal(fast.code, 1);
+    assert.doesNotMatch(fast.text, /changed in/);
+    assert.match(run(dir, ["test", "PUT /nothing"]).out, /No recorded request matches/);
+  });
+
+  it("keeps the new answer with the reason for it, and shows that reason the next time", () => {
+    const a = run(dir, ["accept", "--why", "The bank rounds down since May"]);
+    assert.equal(a.code, 0, a.out);
+    assert.equal(run(dir, ["test"]).code, 0);
+    git(dir, "commit", "-qam", "Accept the new total");
+    fs.writeFileSync(path.join(dir, "money.js"), fs.readFileSync(path.join(dir, "money.js"), "utf8").replace("floor", "ceil"));
+    const r = run(dir, ["test"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.text, /changed by your uncommitted changes/);
+    assert.match(r.text, /The recorded answer was accepted[\s\S]*The bank rounds down since May/);
+    git(dir, "checkout", "-q", "money.js");
+  });
+
+  it("points at the line that throws, and goes on with the other requests", () => {
+    const file = path.join(dir, "server.js"), text = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, text.replace("const price = new Map(rows", "setTimeout(() => { throw new Error('boom'); });\n    await new Promise((ok) => setTimeout(ok, 200));\n    const price = new Map(rows"));
+    const r = run(dir, ["test"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.text, /Error: boom/);
+    assert.match(r.text, /server\.js:\d+/);
+    assert.match(r.text, /[23] the same/);
+    git(dir, "checkout", "-q", "server.js");
+  });
+
+  it("says so when the app doesn't start", () => {
+    const file = path.join(dir, "server.js"), text = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, `require("./not-there");\n${text}`);
+    const r = run(dir, ["test"]);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /not-there/);
+    git(dir, "checkout", "-q", "server.js");
+  });
+
+  it("has nothing to say without a recording", () => {
+    const r = run(work, ["test"]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /no recording here yet/);
+  });
+});
+
+// ---------------------------------------------------------------- recording, next to a database that is only a stand-in
+
+/** Speaks just enough Postgres to be recorded: every question gets the rows `reply` gives for it. */
+function database(reply) {
+  const int = (n) => { const b = Buffer.alloc(4); b.writeInt32BE(n); return b; }, short = (n) => { const b = Buffer.alloc(2); b.writeInt16BE(n); return b; };
+  const msg = (t, ...p) => { const b = Buffer.concat(p); return Buffer.concat([Buffer.from(t), int(b.length + 4), b]); };
+  const server = net.createServer((s) => {
+    let buf = Buffer.alloc(0), open = false, sql = "", args = [];
+    s.on("error", () => {});
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (!open) { if (buf.length < 4 || buf.length < buf.readInt32BE(0)) return; buf = buf.subarray(buf.readInt32BE(0)); open = true; s.write(Buffer.concat([msg("R", int(0)), msg("S", Buffer.from("server_version\x0016.0\x00")), msg("Z", Buffer.from("I"))])); }
+      while (buf.length > 4 && buf.length > buf.readInt32BE(1)) {
+        const t = String.fromCharCode(buf[0]), b = buf.subarray(5, 1 + buf.readInt32BE(1));
+        buf = buf.subarray(1 + buf.readInt32BE(1));
+        if (t === "P") { const z = b.indexOf(0); sql = b.toString("utf8", z + 1, b.indexOf(0, z + 1)); }
+        if (t === "B") { let at = 4; args = []; const n = b.readInt16BE(at); at += 2; for (let i = 0; i < n; i++) { const l = b.readInt32BE(at); args.push(b.toString("utf8", at + 4, at + 4 + l)); at += 4 + l; } }
+        if (t !== "S") continue;
+        const rows = reply(sql, args), names = Object.keys(rows[0] || {});
+        s.write(Buffer.concat([msg("1"), msg("2"),
+          names.length ? msg("T", short(names.length), ...names.flatMap((n) => [Buffer.from(n + "\0"), int(0), short(0), int(25), short(-1), int(-1), short(0)])) : msg("n"),
+          ...rows.map((r) => msg("D", short(names.length), ...names.flatMap((n) => { const v = Buffer.from(String(r[n])); return [int(v.length), v]; }))),
+          msg("C", Buffer.from(`${/^\s*(\w+)/.exec(sql)[1].toUpperCase()} ${rows.length}\0`)), msg("Z", Buffer.from("I"))]));
+      }
+    });
+  });
+  return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({ port: server.address().port, close: () => new Promise((done) => { server.close(done); server.closeAllConnections?.(); }) })));
+}
+
+describe("recording an app, then testing it without its database", () => {
+  let dir, db, asked;
+  const free = () => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+  // spawnSync would block the stand-in database, which lives in this process.
+  const start = async (args, env) => {
+    const { spawn } = await import("node:child_process");
+    return new Promise((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, NO_COLOR: "1", CTRLWHY_GITHUB: "off", ...env } });
+      let out = "";
+      p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
+      p.on("close", (code) => ok({ code, out }));
+    });
+  };
+  const traffic = (...lines) => fs.writeFileSync(path.join(dir, "traffic.mjs"), `const at = "http://127.0.0.1:" + process.env.PORT;\n${lines.join("\n")}\n`);
+
+  before(async () => {
+    dir = tempDir("app");
+    asked = 0;
+    db = await database((sql, args) => { asked++; return /FROM notes/.test(sql) ? [{ id: 1, text: "milk", at: "2026-01-02" }, { id: 2, text: "bread", at: "2026-01-03" }] : /FROM people/.test(sql) ? [{ name: args[0] === "7" ? "Ann" : "Bob" }] : []; });
+    fs.writeFileSync(path.join(dir, "db.js"), R.db);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), "");
+    fs.writeFileSync(path.join(dir, ".gitignore"), "traffic.mjs\n");
+    fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), { query } = require("./db"), { randomBytes } = require("node:crypto");
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://x"), send = (v, s = 200) => { res.writeHead(s, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
+  if (url.pathname === "/notes") return send({ notes: await query("SELECT id, text, at FROM notes ORDER BY id"), code: randomBytes(4).toString("base64url").slice(0, 5), now: new Date().toISOString() });
+  if (url.pathname === "/people") return send((await query("SELECT name FROM people WHERE id = $1", [url.searchParams.get("id")]))[0]);
+  if (url.pathname === "/cache") return require("node:net").connect(1, "127.0.0.1").on("error", (e) => send({ cache: "off", why: e.code }));
+  if (url.pathname === "/add") { await query("INSERT INTO notes (text) VALUES ($1)", [url.searchParams.get("text")]); return send({ ok: true }, 201); }
+  send({ error: "not found" }, 404);
+}).listen(process.env.APP_PORT);
+`);
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "config", "core.autocrlf", "false");
+  });
+  after(() => db.close());
+
+  it("writes one readable file per request, and learns the code that is new every time", async () => {
+    traffic(`for (const u of ["/notes", "/people?id=7", "/people?id=8", "/cache", "/add?text=eggs", "/nowhere"]) await (await fetch(at + u)).text();`);
+    const r = await start(["record", "--with", "node traffic.mjs", "node", "app.js"], { PGPORT: String(db.port), APP_PORT: String(await free()) });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /✓ 6 requests in \.ctrlwhy/);
+    assert.match(r.out, /Nobody answered at 127\.0\.0\.1:1/);
+    const files = fs.readdirSync(path.join(dir, ".ctrlwhy", "requests"));
+    assert.equal(files.length, 6);
+    const notes = JSON.parse(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", files[0]), "utf8"));
+    assert.equal(notes.request, "GET /notes");
+    assert.deepEqual(notes.calls.map((c) => [c.to, c.ask]), [["postgres", "SELECT id, text, at FROM notes ORDER BY id"]]);
+    assert.equal(notes.made.length, 1);
+    git(dir, "add", "-A"); git(dir, "commit", "-qm", "Notes, with recordings");
+  });
+
+  it("passes with no database at all", async () => {
+    await db.close();
+    const before = asked;
+    for (let i = 0; i < 3; i++) {
+      const r = await start(["test"], { PGPORT: String(db.port), APP_PORT: String(await free()) });
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /✓ 6 requests: 6 the same/);
+    }
+    assert.equal(asked, before);
+  });
+
+  it("sees a changed question, a write that is gone and a question nobody recorded", async () => {
+    const file = path.join(dir, "app.js"), text = fs.readFileSync(file, "utf8");
+    const as = async (a, b, ...args) => {
+      assert.ok(text.includes(a));
+      fs.writeFileSync(file, text.replace(a, b));
+      try { return await start(["test", "--no-find", ...args], { PGPORT: String(db.port), APP_PORT: String(await free()) }); } finally { fs.writeFileSync(file, text); }
+    };
+    const order = await as("ORDER BY id", "ORDER BY id DESC");
+    assert.equal(order.code, 0, order.out);
+    assert.match(order.out, /GET \/notes asks differently[\s\S]*1 asking differently/);
+    assert.equal((await as("ORDER BY id", "ORDER BY id DESC", "--strict")).code, 1);
+    const gone = await as(`await query("INSERT INTO notes (text) VALUES ($1)", [url.searchParams.get("text")]);`, "");
+    assert.equal(gone.code, 1, gone.out);
+    assert.match(gone.out, /no longer does\s+postgres: INSERT INTO notes/);
+    const fresh = await as(`"/people") return send(`, `"/people") return await query("SELECT now()"), send(`);
+    assert.equal(fresh.code, 1, fresh.out);
+    assert.match(fresh.out, /✗ GET \/people\?id=7\n\s+not recorded\s+postgres: SELECT now\(\)\n\s+The app stopped while it was answering/);
+    assert.match(fresh.out, /4 the same, 2 not recorded/);
+    const other = await as(`[url.searchParams.get("id")]`, `[8]`);
+    assert.equal(other.code, 1, other.out);
+    // The recorded row is Ann's either way, so the answer is the same. It still asked for somebody else.
+    assert.match(other.out, /✗ GET \/people\?id=7\n\s+asks\s+postgres: SELECT name FROM people WHERE id = \$1\s+"7"  →  "8"/);
+  });
+
+  it("adds to a recording without touching what is there", async () => {
+    const kept = fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", "001-GET-notes.json"), "utf8");
+    traffic(`await (await fetch(at + "/nothing-here")).text();`);
+    const r = await start(["record", "--add", "--with", "node traffic.mjs", "node", "app.js"], { PGPORT: String(db.port), APP_PORT: String(await free()) });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", "001-GET-notes.json"), "utf8"), kept);
+    assert.ok(fs.existsSync(path.join(dir, ".ctrlwhy", "requests", "007-GET-nothing-here.json")));
+    const t = await start(["test"], { PGPORT: String(db.port), APP_PORT: String(await free()) });
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /7 requests: 7 the same/);
+  });
+
+  it("says when it isn't the code", async () => {
+    // The same code gives another answer because of something git doesn't know about.
+    fs.writeFileSync(path.join(dir, "app.js"), fs.readFileSync(path.join(dir, "app.js"), "utf8").replace(`{ error: "not found" }`, `{ error: process.env.NOT_FOUND || "not found" }`));
+    git(dir, "commit", "-qam", "A text that can be set");
+    const r = await start(["test"], { PGPORT: String(db.port), APP_PORT: String(await free()), NOT_FOUND: "nothing here" });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /changed in [0-9a-f]{7} A text that can be set|isn't the code/);
+  });
+});

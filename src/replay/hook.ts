@@ -430,7 +430,9 @@ function listening(server: nodeHttp.Server): void {
   if (mode !== "replay") return;
   open.set(asked, { port: a.port, secure: server instanceof https.Server });
   const want = new Set(tests.map((t) => t.r.port).filter((p) => p !== undefined));
-  if (!started && ([...want].every((p) => open.has(p!)) || open.size >= want.size)) { started = true; setTimeout(() => { void drive(); }, 30); }
+  const go = (after: number): void => { setTimeout(() => { if (!started) { started = true; void drive(); } }, after); };
+  // It may use another port today than it did then, so a port that never opens is not waited for.
+  go([...want].every((p) => open.has(p!)) || open.size >= want.size ? 30 : 1500);
 }
 
 /** What the app prints while it answers, through console.log or straight to the terminal the way loggers do. */
@@ -549,6 +551,6 @@ if (mode === "record" && out) {
   watchKeys();
   countWorkers();
   overhear();
-  process.on("exit", () => { if (current) say({ t: "died", n: current.n }); });
+  process.on("exit", () => { if (current) say({ t: "died", n: current.n, unknown: current.finder!.seen.unknown }); });
   syncBuiltinESMExports();
 }

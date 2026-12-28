@@ -6,12 +6,14 @@ import { Memory } from "../core/memory";
 import { accept } from "./accept";
 import { blameAnswer, changedFiles, findCauses, type Cause, type Found } from "./culprit";
 import type { App, Recording } from "./format";
+import { makeDemo } from "./demo/demo";
 import { describe, record } from "./record";
 import { annotations, blamed, foundLines, plural, results, summary, type Paint } from "./report";
 import { play, type Played } from "./run";
 import { findFolder, loadApp, loadTests, type Test } from "./store";
 import { tell, type Story } from "./story";
-import { count, explain, verdict } from "./test";
+import { count, explain, troubleLines, verdict } from "./test";
+import { trouble } from "./trouble";
 import { build } from "./workshop";
 
 type Flags = Record<string, string | boolean>;
@@ -78,6 +80,11 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
 
 const notYet = (what: string[], c: Paint): string => (what.length ? `Not understood yet: ${what.slice(0, 4).join(", ")}. ${c.dim("Tell us: https://github.com/DhanushKenkiri/ctrlwhy/issues")}` : "");
 const rel = (p: string): string => path.relative(process.cwd(), p).replace(/\\/g, "/") || ".";
+/** What the app said before it stopped: the error itself first, because the end of the output is mostly the stack. */
+const failure = (p: Played, cwd: string, c: Paint): string => {
+  const t = trouble(p.output, fs.realpathSync(cwd));
+  return `${c.coral("✗")} ${p.why}\n${t ? troubleLines(t).map((l) => `    ${l}`).join("\n") : tailOf(p.output, c)}`;
+};
 const tailOf = (s: string, c: Paint): string => s.trim().split("\n").slice(-12).map((l) => c.dim("  │ ") + l.slice(0, 200)).join("\n");
 
 interface Project { dir: string; cwd: string; app: App; tests: Test[] }
@@ -119,7 +126,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   const ms = Date.now() - began;
   if (!played.ok && !played.results.size) {
     if (quiet) line(JSON.stringify({ ok: false, error: played.why, output: played.output.slice(-4000) }, null, 2));
-    else line(`${c.coral("✗")} ${played.why}\n${tailOf(played.output, c)}`);
+    else line(failure(played, p.cwd, c));
     return 2;
   }
   const s = count(chosen, played.results);
@@ -147,7 +154,8 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     for (const l of foundLines(found, stories, p.tests, c)) line(l);
     if (flags.format === "github") for (const l of annotations(found, stories, p.tests)) line(l);
   }
-  if (failing.length) line(c.dim("If the new answer is right: ") + "ctrlwhy accept");
+  if (s.changed || (flags.strict && s.reads)) line(c.dim("If the new answer is right: ") + "ctrlwhy accept");
+  if (s.asks) line(c.dim("If the new question is right, record again with the database running: ") + `ctrlwhy record ${p.app.command.join(" ")}`);
   if (flags.format === "github" && process.env.GITHUB_STEP_SUMMARY) {
     const plain: Paint = { teal: (x) => x, coral: (x) => x, dim: (x) => x, bold: (x) => x };
     const text = [...results(chosen, played, plain), summary(chosen, played, plain, ms), "", ...(found ? foundLines(found, stories, p.tests, plain) : [])].join("\n");
@@ -174,7 +182,7 @@ function asJson(tests: Test[], p: Played, s: ReturnType<typeof count>, f: Found 
 export async function acceptCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
   const p = project(), chosen = choose(p.tests, args);
   const played = await replay(p, flags, chosen, c);
-  if (!played.ok && !played.results.size) { line(`${c.coral("✗")} ${played.why}\n${tailOf(played.output, c)}`); return 2; }
+  if (!played.ok && !played.results.size) { line(failure(played, p.cwd, c)); return 2; }
   const root = await repoRoot(p.cwd).catch(() => null);
   const clean = root ? !(await changedFiles(root)).length : false;
   const said = new Map(chosen.map((t) => [t.n, played.results.get(t.n) ? explain(played.results.get(t.n)!, 3) : []]));
@@ -191,8 +199,11 @@ export const isRequest = (s: string): boolean => /^(?:GET|POST|PUT|PATCH|DELETE|
 /** `ctrlwhy why "POST /orders" total`: since when, by whom and why is that the answer? */
 export async function whyAnswerCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
   const p = project();
-  const t = choose(p.tests, [args[0]]).filter((x) => !x.r.skip)[0];
+  const all = choose(p.tests, [args[0]]).filter((x) => !x.r.skip);
+  let t = all[0];
   if (!t) throw new Error(`${args[0]} can't be replayed.`);
+  // The same request was recorded more than once: the one whose answer changed is the interesting one.
+  if (all.length > 1) { const now = await replay(p, flags, all, c); t = all.find((x) => ["changed", "asks"].includes(verdict(now.results.get(x.n), x))) || t; }
   const root = await repoRoot(p.cwd);
   const st = status();
   try {
@@ -206,4 +217,16 @@ export async function whyAnswerCommand(args: string[], flags: Flags, c: Paint): 
     else for (const l of blamed(b, t, field, story, c)) line(l);
     return 0;
   } finally { st.end(); }
+}
+
+/** `ctrlwhy demo`: a shop to look at and to break, before recording an app of your own. */
+export async function demoCommand(c: Paint): Promise<number> {
+  const dir = await makeDemo();
+  process.chdir(dir);
+  line(`A small shop in ${dir}`);
+  line(c.dim("Three people, 13 commits, and 5 requests that were recorded while it was talking to Postgres.\nPostgres is not needed any more: what it said is in .ctrlwhy, next to the code.\n"));
+  line(`${c.dim("$")} ${c.bold("ctrlwhy test")}\n`);
+  const code = await testCommand([], { "no-github": true }, c);
+  line(`\n${c.bold("Now break it yourself")}\n  cd ${dir}\n  ${c.dim("change something in server.js, then")}\n  npx ctrlwhy test\n  npx ctrlwhy why "POST /orders" total\n\n${c.bold("Your own app")}\n  npx ctrlwhy record npm start`);
+  return code === 1 ? 0 : code;
 }

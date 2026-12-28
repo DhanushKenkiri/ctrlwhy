@@ -1,6 +1,7 @@
 **
 !dist/extension.js
 !dist/cli.js
+!dist/hook.js
 !media/**
 !README.md
 !CHANGELOG.md

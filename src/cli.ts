@@ -13,7 +13,7 @@ import { listStores } from "./core/store";
 import { VERSION, ago, ctrlwhyHome, day, envVar } from "./core/util";
 import { runHook } from "./hooks/claude";
 import { startMcp } from "./mcp/server";
-import { acceptCommand, isRequest, recordCommand, testCommand, whyAnswerCommand } from "./replay/commands";
+import { acceptCommand, demoCommand, isRequest, recordCommand, testCommand, whyAnswerCommand } from "./replay/commands";
 import { exportMemory } from "./share";
 import { startUi } from "./ui/server";
 
@@ -245,6 +245,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "test": return testCommand(args, flags, c);
+    case "demo": return demoCommand(c);
     case "accept": return acceptCommand(args, flags, c);
     case "blame": return whyAnswerCommand(args, flags, c);
     case "check": {

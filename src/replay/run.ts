@@ -19,7 +19,7 @@ export type Note =
   | { t: "call"; n: number; call: Call; line?: number; lost?: boolean }
   | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
   | Result
-  | { t: "died"; n: number }
+  | { t: "died"; n: number; unknown?: Asked[] }
   | { t: "end"; boot: { unknown: Asked[] } };
 
 /** hook.js sits next to the file that is running: dist/cli.js, dist/lib.js or the copy inside the VS Code extension. */
@@ -119,13 +119,13 @@ export async function play(cwd: string, dir: string, app: App, o: PlayOptions = 
     const p = await playOnce(cwd, dir, app, o, [...fatal.keys()]);
     if (p.died === undefined || fatal.size >= 5) { fatal.forEach((r, n) => p.results.set(n, r)); return p; }
     const why = trouble(p.output.slice(p.output.length - 6000), fs.realpathSync(cwd));
-    const r: Result = { t: "result", n: p.died, answer: null, differs: [], seen: { calls: 0, missing: [], extra: [], changed: [], unknown: [] }, ms: 0, error: "The app stopped while it was answering.", trouble: why };
+    const r: Result = { t: "result", n: p.died, answer: null, differs: [], seen: { calls: 0, missing: [], extra: [], changed: [], unknown: p.asked }, ms: 0, error: "The app stopped while it was answering.", trouble: why };
     fatal.set(p.died, r);
     o.each?.(r);
   }
 }
 
-async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leave: number[]): Promise<Played & { died?: number }> {
+async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leave: number[]): Promise<Played & { died?: number; asked: Asked[] }> {
   const began = Date.now();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ctrlwhy-"));
   const out = path.join(tmp, "notes");
@@ -134,11 +134,11 @@ async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leav
   const results = new Map<number, Result>();
   const told = new Set<number>();
   let end: Extract<Note, { t: "end" }> | undefined;
-  let listening = false, died: number | undefined;
+  let listening = false, died: number | undefined, asked: Asked[] = [];
   let latest = Date.now();
   const tail = new Tail(out, (n) => {
     latest = Date.now();
-    if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") died = n.n; else if (n.t === "listening") listening = true;
+    if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") { died = n.n; asked = n.unknown || []; } else if (n.t === "listening") listening = true;
   }).start(15);
   const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
   const patience = o.patience ?? 45_000;
@@ -156,5 +156,5 @@ async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leav
   const why = end ? undefined
     : code !== undefined ? `The app stopped by itself${code ? ` with exit code ${code}` : ""}${listening ? " while requests were being replayed" : " before it was ready"}.`
       : listening ? "The app stopped answering." : `The app did not open a port within ${Math.round(patience / 1000)} s.`;
-  return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began, died: end ? undefined : died };
+  return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began, died: end ? undefined : died, asked };
 }

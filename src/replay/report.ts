@@ -71,13 +71,16 @@ export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Pain
     const one = x.hunks.length === 1 && x.hunks[0].was.length <= 1 && x.hunks[0].now.length <= 1;
     const [x0, x1] = x.hunks[0].words || ["", ""];
     const it = x.hunks.length === 1 && x0 && x1 ? `${c.bold(x0)} back in place of ${c.bold(x1)}` : x.hunks.length === 1 && (x0 || x1) ? (x0 ? `${c.bold(x0)} put back` : `${c.bold(x1)} taken out`) : one ? (x.hunks[0].was.length ? "this line put back" : "this line taken out") : x.hunks.length === 1 ? "this change undone" : "these changes undone";
-    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined && show(old.was).length < 60 ? `it is ${show(old.was)} again` : "the old answer is back"}. ${c.dim("Checked by running it.")}`);
+    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined && show(old.was).length < 60 ? `it is ${show(old.was)} again` : x.results.get(x.tests[0])?.differs.length === 0 ? "it does what it did before" : "the old answer is back"}. ${c.dim("Checked by running it.")}`);
   }
+  // Somebody looked at this answer before and said what for.
+  const agreed = x.tests.flatMap((n) => tests.find((t) => t.n === n)!.r.accepted || []).filter((a) => a.why).pop();
   if (story?.before && story.before.commit.sha !== x.commit?.sha) {
     const b = story.before;
     out.push("", `  ${c.bold("Why it was that way:")} ${c.teal(b.commit.sha.slice(0, 7))} ${b.title} ${c.dim(who(b.commit, b.pr))}`, ...quote(b, c));
-    if (!b.quote && !b.words) out.push(c.dim("  Nobody wrote down a reason."));
+    if (!b.quote && !b.words && !agreed) out.push(c.dim("  Nobody wrote down a reason."));
   }
+  if (agreed) out.push("", `  ${c.bold("The recorded answer was accepted")} ${c.dim(ago(agreed.at))}`, `  ${c.dim("“")}${clip(agreed.why!, 320)}${c.dim("”")}`);
   return out;
 }
 

@@ -62,7 +62,7 @@
     "build": "node scripts/build.mjs",
     "build:web": "node scripts/build-web.mjs",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node --test test/core.test.mjs test/integration.test.mjs test/web.test.mjs",
+    "test": "node --test test/core.test.mjs test/replay.test.mjs test/integration.test.mjs test/web.test.mjs",
     "test:package": "node test/package.mjs",
     "test:vscode": "node test/vscode/run.mjs",
     "prepublishOnly": "npm run build && npm test && npm run test:package"

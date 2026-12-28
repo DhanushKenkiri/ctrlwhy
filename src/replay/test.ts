@@ -15,9 +15,15 @@ export function verdict(res: Result | undefined, t: Test): Verdict {
   const s = res.seen;
   if (s.unknown.length || (s.beside?.length && !res.trouble && (!res.answer || res.differs.length))) return "asks";
   if (!res.answer || res.differs.length) return "changed";
-  if ([...s.missing, ...s.extra, ...s.changed.map((c) => c.now)].some(writes)) return "changed";
+  if ([...s.missing, ...s.extra, ...s.changed.map((c) => c.now)].some(writes) || s.changed.some(aboutSomethingElse)) return "changed";
   return s.missing.length || s.extra.length || s.changed.length ? "reads" : "same";
 }
+
+/**
+ * The same question with another value in it: somebody else's id, another page. The recording has no rows for that, so the
+ * answer only looks right. A question in other words is most often a refactoring, and so is another name for a cache entry.
+ */
+const aboutSomethingElse = (c: Seen["changed"][number]): boolean => c.was.ask === c.now.ask && c.now.to !== "redis" && c.differs.length > 0 && c.differs.every((d) => d.was !== undefined && d.now !== undefined);
 
 /** What changed, in a form that can be compared between two runs. */
 export function fingerprint(res: Result | undefined): string {
@@ -50,7 +56,7 @@ const squeeze = (s: string): string => s.replace(/\s+/g, " ").trim();
 const flat = (s: string, max = 100): string => { const x = s.replace(/\s+/g, " ").trim(); return x.length > max ? x.slice(0, max - 1) + "…" : x; };
 
 export const asked = (a: Asked): string => {
-  const w = a.with === undefined ? "" : a.to === "redis" && Array.isArray(a.with) ? " " + a.with.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") : "  " + JSON.stringify(a.with);
+  const w = a.with === undefined || (Array.isArray(a.with) && !a.with.length) ? "" : a.to === "redis" && Array.isArray(a.with) ? " " + a.with.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") : "  " + JSON.stringify(a.with);
   return `${a.to === "http" ? "" : a.to + ": "}${flat(a.ask + w, 130)}`;
 };
 
@@ -63,6 +69,8 @@ export function troubleLines(t: Trouble | undefined): string[] {
 /** The differences as short lines: what was, what is now. `was`: what was recorded. */
 export function explain(res: Result, max = 6): string[] {
   const out: string[] = [];
+  // It stopped because of a question that has no recorded answer. Then the question is the news, not the crash.
+  if (res.error && res.seen.unknown.length) return [...calls({ ...res.seen, missing: [], extra: [] }, max), `${res.error}${/^The app/.test(res.error) ? " Handle a failed call there, or record this request again." : ""}`];
   if (res.error) return [res.error === "socket hang up" ? "The app closed the connection without an answer." : res.error, ...troubleLines(res.trouble), ...calls({ ...res.seen, missing: [], extra: [] }, max)];
   const status = res.differs.find((d) => d.at === "status");
   if (status) {

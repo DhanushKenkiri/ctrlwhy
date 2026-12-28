@@ -128,13 +128,13 @@ export class Same {
     if (this.made.has(was)) return fresh && this.pairs.add(was, now);
     const ka = shape(was), kb = shape(now);
     if (ka === "jwt" && kb === "jwt") return this.inside(was, now) && this.pairs.add(was, now);
+    // A session or a cursor kept as base64 text looks random, but it says something: compare that.
+    const x = opened(was), y = opened(now);
+    if (x !== undefined && y !== undefined) return !this.compare(x, y).length && this.pairs.add(was, now);
     const la = unescaped(was).length, lb = unescaped(now).length;
     if (ka && kb && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(la - lb) <= (ka === "token" || kb === "token" ? 8 : 0)) {
       return fresh && this.pairs.add(was, now);
     }
-    // A session or a cursor kept as base64 text: compare what is in it.
-    const x = opened(was), y = opened(now);
-    if (x !== undefined && y !== undefined) return !this.compare(x, y).length && this.pairs.add(was, now);
     // Something made up inside a longer text: "/orders/3f0c…/receipt", "sid=…; Path=/".
     const both = split(was, now);
     return both !== null && both.every(([p, q]) => p === q || (p.length >= SHORT && this.text(p, q)));

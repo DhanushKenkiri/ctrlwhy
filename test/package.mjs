@@ -11,7 +11,7 @@ const npm = (args, cwd) => execFileSync(win ? "npm.cmd" : "npm", args, { cwd, en
 const project = tempDir("package");
 const packed = JSON.parse(npm(["pack", "--json", "--ignore-scripts", "--pack-destination", project], ROOT))[0];
 const names = packed.files.map((f) => f.path);
-const extra = names.filter((n) => !/^(dist\/(cli|lib)\.js|dist\/types\/.+\.d\.ts|skill\/ctrlwhy\/SKILL\.md|README\.md|LICENSE|CHANGELOG\.md|package\.json)$/.test(n));
+const extra = names.filter((n) => !/^(dist\/(cli|lib|hook)\.js|dist\/types\/.+\.d\.ts|skill\/ctrlwhy\/SKILL\.md|README\.md|LICENSE|CHANGELOG\.md|package\.json)$/.test(n));
 assert.deepEqual(extra, [], "unexpected files in the package");
 
 fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "someone-elses-project", private: true }));
@@ -46,6 +46,10 @@ assert.ok(cjs.status === 0 && Number(cjs.stdout) > 0, cjs.all);
 
 const bin = run(path.join(project, "node_modules/ctrlwhy/dist/cli.js"), ["why", "src/db.ts:3"]);
 assert.ok(bin.status === 0 && /Why:/.test(bin.stdout), bin.all);
+
+// Needs the file that goes into the app, and nothing else that this repository has.
+const demo = run(path.join(project, "node_modules/ctrlwhy/dist/cli.js"), ["demo"]);
+assert.ok(demo.status === 0 && /changed in [0-9a-f]{7} Simplify the money helpers/.test(demo.stdout), demo.all);
 
 for (const [name, args, status] of [["why.mjs", ["src/db.ts", "3"], 0], ["agent-tools.mjs", ["connection pool"], 0], ["review-comment.mjs", ["HEAD"], 0]]) {
   const r = run(script(name, fs.readFileSync(path.join(ROOT, "examples", name), "utf8")), args);
