@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+- **Replay recorded requests.** Record your Node app's real requests with `npx ctrlwhy record npm start`. After a change, run
+  **Ctrl+Why: Replay recorded requests**: it needs no database, and marks the line that changed an answer, with the commit and
+  the reason it was the other way.
+- **Packages that came back.** The check warns when you are about to remove a package that was removed before and had to be
+  put back.
+- The check also notices when a dependency someone took out of a `pubspec.yaml`, `Package.swift`, `mix.exs`,
+  `Pipfile`, `environment.yml`, `libs.versions.toml` or `Directory.Packages.props` comes back.
+- Reasons written in French are found too, and more of the reasons written in English.
+
 ## 0.5.0 (2026-12-24)
 
 - **GitLab.** Merge requests, their discussions, approvals and closed issues are read like pull requests. Set

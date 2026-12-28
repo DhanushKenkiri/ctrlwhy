@@ -13,7 +13,7 @@ import { listStores } from "./core/store";
 import { VERSION, ago, ctrlwhyHome, day, envVar } from "./core/util";
 import { runHook } from "./hooks/claude";
 import { startMcp } from "./mcp/server";
-import { acceptCommand, demoCommand, isRequest, recordCommand, testCommand, whyAnswerCommand } from "./replay/commands";
+import { acceptCommand, blameCommand, demoCommand, isRequest, recordCommand, testCommand, whyAnswerCommand } from "./replay/commands";
 import { exportMemory } from "./share";
 import { startUi } from "./ui/server";
 
@@ -78,7 +78,8 @@ Your app's real requests
         [--no-find] [--strict]          Only compare. Fail also when it asks the database in another way.
         [--budget <seconds>]            How long to look for commits (180). [--format github] marks lines on a pull request.
   accept [number | "POST /orders" ...]  The new answers are right: keep them. [--why "…"] says what for.
-  why "POST /orders" [field]            Since which commit does it answer that?
+  blame "POST /orders"                  The answer, with the commit next to every field.
+  why "POST /orders" [field]            Which line made it answer that, and why it was the other way.
 
 Why is this line here?
   why <file>[:line[-end]] | <commit>   Why is this code here? The decision, reasons, PR, and who decided.
@@ -260,7 +261,7 @@ async function main(argv: string[]): Promise<number> {
     case "test": return testCommand(args, flags, c);
     case "demo": return demoCommand(c);
     case "accept": return acceptCommand(args, flags, c);
-    case "blame": return whyAnswerCommand(args, flags, c);
+    case "blame": return blameCommand(args, flags, c);
     case "check": {
       const m = await open(flags);
       await ensureSynced(m, { ...flags, quiet: flags.quiet || flags.format === "github" });

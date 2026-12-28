@@ -1,4 +1,4 @@
-// `ctrlwhy demo`: a small shop with thirteen commits, one of which changed an answer. Made in a temporary folder, so there is
+// `ctrlwhy demo`: a small shop with fifteen commits, one of which changed an answer. Made in a temporary folder, so there is
 // something to look at and to break before anybody records an app of their own.
 import * as fs from "node:fs";
 import * as os from "node:os";

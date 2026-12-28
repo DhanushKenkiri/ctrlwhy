@@ -1,11 +1,19 @@
 // Starts a separate VS Code (its own profile, other extensions off) with the Ctrl+Why extension, on a fixture repository.
 import { runTests } from "@vscode/test-electron";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ROOT, makeRepo, tempDir } from "../fixture.mjs";
 
 const exe = process.env.VSCODE_EXE || path.join(process.env.LOCALAPPDATA || "", "Programs", "Microsoft VS Code", "Code.exe");
 const repo = makeRepo();
+// An app with recorded requests, in a repository of its own inside the workspace.
+const demo = spawnSync(process.execPath, [path.join(ROOT, "dist", "cli.js"), "demo"], { encoding: "utf8", env: { ...process.env, CTRLWHY_HOME: tempDir("vscode-demo"), NO_COLOR: "1" } });
+const made = /^A small shop in (.+)$/m.exec(demo.stdout)?.[1];
+if (!made) throw new Error(demo.stdout + demo.stderr);
+fs.cpSync(made, path.join(repo.dir, "shop"), { recursive: true });
+fs.rmSync(made, { recursive: true, force: true });
+fs.appendFileSync(path.join(repo.dir, ".git", "info", "exclude"), "\nshop/\n");
 const home = tempDir("vscode-home");
 const out = path.join(tempDir("vscode-out"), "results.txt");
 // A home of its own, so the extension never touches the real agent configs. Cursor starts out connected the way

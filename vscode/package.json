@@ -1,7 +1,7 @@
 {
   "name": "aveth-code",
   "displayName": "Ctrl+Why: why is this code here?",
-  "description": "Ctrl+Z undoes. Ctrl+Y redoes. Ctrl+Why tells you why. The decision behind every line, in your team's exact words from git history and pull requests, and a check that stops you or your coding agent from undoing it. Local, free, no API key.",
+  "description": "Ctrl+Z undoes. Ctrl+Y redoes. Ctrl+Why tells you why. The decision behind every line, from git history and pull requests, and the line that changed your API's answer, found by replaying real requests. Local, free, no API key.",
   "version": "0.7.0",
   "publisher": "AvethAI",
   "license": "MIT",
@@ -30,6 +30,8 @@
   "keywords": [
     "why",
     "git blame",
+    "record and replay",
+    "api testing",
     "blame",
     "history",
     "decisions",
@@ -79,6 +81,11 @@
       {
         "command": "ctrlwhy.check",
         "title": "Check my changes against decisions and rules",
+        "category": "Ctrl+Why"
+      },
+      {
+        "command": "ctrlwhy.test",
+        "title": "Replay recorded requests, and find what changed an answer",
         "category": "Ctrl+Why"
       },
       {

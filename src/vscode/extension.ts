@@ -14,6 +14,7 @@ import * as G from "../core/git";
 import { setSelf } from "../self";
 import { api } from "../ui/api";
 import { appHtml, startUi } from "../ui/server";
+import { Replay } from "./replay";
 import { VERSION, ago, clip, ctrlwhyHome, day, prRef } from "../core/util";
 
 let mem: Memory | null = null;
@@ -39,6 +40,13 @@ function stableCli(create: boolean): string | null {
   const dest = path.join(ctrlwhyHome(), "bin", "ctrlwhy.js");
   try {
     if (!create && !fs.existsSync(dest)) return null;
+    // Beside the CLI goes what it puts into an app that it records or replays.
+    const hook = path.join(path.dirname(cliPath()), "hook.js"), hookDest = path.join(path.dirname(dest), "hook.js");
+    if (fs.existsSync(hook) && !(fs.existsSync(hookDest) && fs.readFileSync(hookDest).equals(fs.readFileSync(hook)))) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(hookDest + ".tmp", fs.readFileSync(hook));
+      fs.renameSync(hookDest + ".tmp", hookDest);
+    }
     const mine = fs.readFileSync(cliPath());
     if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(mine)) {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -425,6 +433,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<CtrlWh
     vscode.window.onDidChangeActiveTextEditor((e) => scheduleLine(e)),
     vscode.workspace.onDidSaveTextDocument(() => scheduleLine(vscode.window.activeTextEditor)),
   );
+  new Replay({ node: findNode, cli: cliPath, githubToken: () => githubToken }).register(context);
   // Saves, git restore, edits from other tools: anything that changes the working tree re-runs a check already run.
   const files = vscode.workspace.createFileSystemWatcher("**/*");
   const changed = (u: vscode.Uri) => { if (!/[\\/]\.git([\\/]|$)/.test(u.fsPath)) recheckSoon(); };

@@ -4,8 +4,9 @@ import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
 import { Memory } from "../core/memory";
 import { accept } from "./accept";
+import { annotate, annotated, nameOf } from "./annotate";
 import { blameAnswer, changedFiles, findCauses, type Cause, type Found } from "./culprit";
-import type { App, Recording } from "./format";
+import type { App, Json, Recording } from "./format";
 import { makeDemo } from "./demo/demo";
 import { describe, record } from "./record";
 import { annotations, blamed, foundLines, plural, results, summary, type Paint } from "./report";
@@ -219,14 +220,36 @@ export async function whyAnswerCommand(args: string[], flags: Flags, c: Paint): 
   } finally { st.end(); }
 }
 
+/** `ctrlwhy blame "POST /orders"`: the whole answer, with the commit next to every field. */
+export async function blameCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
+  if (!args[0]) throw new Error('Say which request: ctrlwhy blame "POST /orders"');
+  if (args[1]) return whyAnswerCommand(args, flags, c);
+  const p = project(), all = choose(p.tests, [args[0]]).filter((x) => !x.r.skip);
+  if (!all.length) throw new Error(`${args[0]} can't be replayed.`);
+  const now = await replay(p, flags, all, c);
+  // The same request was recorded more than once: the one whose answer changed is the interesting one.
+  const t = all.find((x) => ["changed", "asks"].includes(verdict(now.results.get(x.n), x))) || all[0];
+  const st = status();
+  try {
+    const a = await annotate({ root: await repoRoot(p.cwd), cwd: p.cwd, dir: p.dir, app: p.app, tests: p.tests, now, failing: [t.n], budget: Number(flags.budget) * 1000 || undefined, onStep: (x) => st.say(`Asking older commits… ${x}`) }, t);
+    st.end();
+    const field = (f: typeof a.status): unknown => ({ value: f.value, commit: f.commit?.sha, title: f.commit?.subject, author: f.commit?.author, at: f.commit?.at, uncommitted: f.commit ? undefined : true, earlier: f.earlier || undefined, before: f.before, madeUp: f.made });
+    if (flags.json) line(JSON.stringify({ request: t.r.request, status: field(a.status), fields: Object.fromEntries(a.fields.map((f) => [nameOf(f.at), field(f)])), searched: { commits: a.searched, runs: a.ran, ms: a.ms } }, null, 2));
+    else for (const l of annotated(a, now.results.get(t.n)?.answer?.body as Json | undefined, t, c)) line(l);
+    return 0;
+  } finally { st.end(); }
+}
+
 /** `ctrlwhy demo`: a shop to look at and to break, before recording an app of your own. */
 export async function demoCommand(c: Paint): Promise<number> {
   const dir = await makeDemo();
   process.chdir(dir);
   line(`A small shop in ${dir}`);
-  line(c.dim("Three people, 13 commits, and 5 requests that were recorded while it was talking to Postgres.\nPostgres is not needed any more: what it said is in .ctrlwhy, next to the code.\n"));
+  line(c.dim("Three people, 15 commits, and 5 requests that were recorded while it was talking to Postgres.\nPostgres is not needed any more: what it said is in .ctrlwhy, next to the code.\n"));
   line(`${c.dim("$")} ${c.bold("ctrlwhy test")}\n`);
   const code = await testCommand([], { "no-github": true }, c);
-  line(`\n${c.bold("Now break it yourself")}\n  cd ${dir}\n  ${c.dim("change something in server.js, then")}\n  npx ctrlwhy test\n  npx ctrlwhy why "POST /orders" total\n\n${c.bold("Your own app")}\n  npx ctrlwhy record npm start`);
+  line(`\n${c.dim("$")} ${c.bold('ctrlwhy blame "POST /orders"')}\n`);
+  await blameCommand(["POST /orders"], { "no-github": true }, c);
+  line(`\n${c.bold("Now break it yourself")}\n  cd ${dir}\n  ${c.dim("change something in server.js, then")}\n  npx ctrlwhy test\n\n${c.bold("Your own app")}\n  npx ctrlwhy record npm start`);
   return code === 1 ? 0 : code;
 }

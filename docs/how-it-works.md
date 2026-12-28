@@ -64,6 +64,15 @@ On our test apps one try takes between 0.3 and 3 seconds.
 - If your app has to be built, every try is built first. That is slower.
 - If the old code gives the new answer too, it isn't the code. Then you see what else moved: packages, Node, untracked files.
 
+## The commit next to every field
+
+`ctrlwhy blame "POST /orders"` does the search for each field of the answer on its own. The fields share the runs, so ten fields
+cost little more than one. A `<` in front of a commit means that it was like that before too, but older commits can't tell: they don't
+start with the packages you have now, or they ask the database something that was not recorded. Of a long list, the first five
+items are looked at.
+
+Like `git bisect`, it doesn't try every commit. A value that changed and changed back between two tries is not noticed.
+
 ## Which line?
 
 The commit is taken apart into its changes, and pieces are put back until the old answer returns with as few as possible

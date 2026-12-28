@@ -84,7 +84,9 @@ http.createServer(async (req, res) => {
 `;
 
 const swap = (s: string, a: string, b: string): string => { if (!s.includes(a)) throw new Error(`demo: ${a}`); return s.replace(a, b); };
-const s2 = swap(server, `"shop on "`, `"The shop is listening on "`);
+const s0 = swap(server, `total: round(sum * TAX), `, `total: round(sum * TAX), currency: "EUR", `);
+const s1 = swap(s0, `currency: "EUR", `, `currency: "EUR", items: items.reduce((s, i) => s + i.qty, 0), `);
+const s2 = swap(s1, `"shop on "`, `"The shop is listening on "`);
 const s3 = swap(s2, `async function body(req) {
   let text = "";
   for await (const chunk of req) text += chunk;`, `async function body(req) {
@@ -122,7 +124,9 @@ export interface Step { who: "Ann" | "Sam" | "Mia"; days: number; message: strin
 export const HISTORY: Step[] = [
   { who: "Ann", days: 260, message: "A small shop: products and orders", files: { "server.js": server, "db.js": db, "money.js": money1, "package.json": `{ "name": "shop", "private": true, "scripts": { "start": "node server.js" } }\n` } },
   { who: "Ann", days: 240, message: "Round order totals to the nearest cent\n\nTruncating was one cent short on some orders, and the payment provider rejects an order when its total and ours differ.", files: { "money.js": money2 } },
+  { who: "Mia", days: 215, message: "Say which currency a total is in\n\nThe phone app had to guess, and showed dollars to everybody.", files: { "server.js": s0 } },
   { who: "Sam", days: 200, message: "Add a readme", files: { "README.md": "# Shop\n" } },
+  { who: "Sam", days: 95, message: "Count the items of an order", files: { "server.js": s1 } },
   { who: "Ann", days: 30, message: "Record the main requests", files: {}, recorded: true },
   { who: "Sam", days: 28, message: "Say what the port is for", files: { "server.js": s2 } },
   { who: "Sam", days: 27, message: "Explain how to start it", files: { "README.md": "# Shop\n\nStart it with npm start.\n" } },

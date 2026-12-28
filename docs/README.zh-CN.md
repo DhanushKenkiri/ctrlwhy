@@ -3,19 +3,19 @@
 <p align="center"><b>给接口返回值用的 git blame。</b></p>
 <p align="center"><a href="../README.md">English</a> · 简体中文</p>
 
-录下你的 Node 应用收到的真实请求。改代码。只要某个返回值变了，Ctrl+Why 就告诉你是哪个提交、哪一行、当初为什么那样写，并且实际运行一遍来证明。
+![ctrlwhy blame "POST /orders"：返回的 JSON，每个字段旁边是提交、作者和时间](img/blame.png)
 
-![ctrlwhy test 找到改变返回值的提交和代码行](img/demo.gif)
+把你的 Node 应用收到的真实请求录一次。以后随时可以问：返回值里的这个字段来自哪个提交？改代码之后只要某个返回值变了，`ctrlwhy test` 就会失败，并告诉你是哪个提交、哪一行、当初为什么那样写。
 
 不用启动数据库，不用 Docker，不用注册，不用改代码。在你自己的电脑上运行，支持 Windows、Mac 和 Linux。
 
-## 五秒钟看懂
+## 先在小商店上试试
 
 ```bash
 npx ctrlwhy demo
 ```
 
-它会在临时目录里建一个小商店：13 个提交，5 个请求，都是连着 Postgres 时录下来的。其中一个提交改变了返回值。找到它不需要 Postgres。
+它会在临时目录里建一个小商店：15 个提交，5 个请求，都是连着 Postgres 时录下来的。其中一个提交改变了返回值。找到它不需要 Postgres。
 
 ## 用在你的应用上
 
@@ -23,6 +23,8 @@ npx ctrlwhy demo
 npx ctrlwhy record npm start     # 正常使用你的应用，或者跑一遍 e2e 测试，然后按 Ctrl+C
 npx ctrlwhy test                 # 以后随时运行，数据库可以关掉
 ```
+
+![ctrlwhy test 找到改变返回值的提交和代码行](img/demo.gif)
 
 `record` 把每个请求，以及回答它时 Postgres、Redis 和其他接口返回的内容，存成 `.ctrlwhy` 里一个个能直接阅读的 JSON 文件。把这个目录提交到 git。
 
@@ -37,7 +39,8 @@ npx ctrlwhy test                 # 以后随时运行，数据库可以关掉
 也可以直接问：
 
 ```bash
-npx ctrlwhy why "POST /orders" total     # 从哪个提交开始，total 是这个值？
+npx ctrlwhy blame "POST /orders"         # 每个字段旁边都是它的提交
+npx ctrlwhy why "POST /orders" total     # 是哪一行让 total 变成这个值，之前为什么不一样
 ```
 
 ## 支持

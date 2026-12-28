@@ -7,6 +7,8 @@ from commits, pull requests and reviews, what was rejected, and who decided. Bef
 that undo a decision someone made on purpose. Your coding agent gets the same memory, so it stops bringing back
 what your team took out.
 
+New: record your Node app's real requests, and when a change gives one of them a different answer, see the line that did it.
+
 Local, free and [open source](https://github.com/DhanushKenkiri/ctrlwhy). No account, no API key, no telemetry. Your code
 and history never leave your machine.
 
@@ -47,6 +49,20 @@ and history never leave your machine.
 
 ![Asking why the team dropped redis: the decision, quoted, with who decided](https://ctrlwhy.web.app/img/ask-the-history.jpg)
 
+**Replay recorded requests** and the line that changed an answer is marked, with the reason it was the other way:
+
+![POST /orders answers 54.55 instead of 54.56: the Problems panel names the commit, and the line in money.js is marked](https://ctrlwhy.web.app/img/replay-in-vscode.png)
+
+## Find what changed an answer (Node apps)
+
+1. In a terminal, start your app through Ctrl+Why once and use it: `npx ctrlwhy record npm start`. Stop it with Ctrl+C.
+   The requests are kept in `.ctrlwhy`, with what your database and other services answered.
+2. Later, run **Ctrl+Why: Replay recorded requests**. It starts your app with no database, sends the same requests, and if an
+   answer is different it runs older commits in a private copy until it knows which line did it.
+
+Requests are kept as they were, with cookies and form fields, so record against a development database.
+[What it works with](https://github.com/DhanushKenkiri/ctrlwhy#what-it-works-with).
+
 ## Get started
 
 1. Open a folder that is a git repository. Ctrl+Why reads its history in a few seconds.
@@ -61,6 +77,7 @@ and history never leave your machine.
 | Ctrl+Why: Why is this line here? | `Ctrl+Alt+W`, also in the editor's right-click menu |
 | Ctrl+Why: Ask the history | Search decisions and reasons |
 | Ctrl+Why: Check my changes against decisions and rules | Results in the Problems panel |
+| Ctrl+Why: Replay recorded requests, and find what changed an answer | Results in the Problems panel |
 | Ctrl+Why: Review learned rules | Accept, edit or reject |
 | Ctrl+Why: Connect your coding agent | Cursor, Codex, Windsurf, or any agent through AGENTS.md |
 | Ctrl+Why: Sign in to GitHub | Read pull requests and reviews |

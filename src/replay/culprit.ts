@@ -38,14 +38,14 @@ export interface FindOptions {
 
 const began = Date.now();
 const debug = (s: string): void => { if (process.env.CTRLWHY_DEBUG) console.error(`${((Date.now() - began) / 1000).toFixed(1)} ${s.slice(0, 200)}`); };
-const DIRTY = "working folder";
-const GONE = "?";                 // could not be run at this commit
+export const DIRTY = "working folder";
+export const GONE = "?";                 // could not be run at this commit
 
 /** Files that can't change what a server answers. Checked first is what is left; these are only tried when that fails. */
 const ASIDE = /(?:^|\/)(?:tests?|__tests__|__mocks__|spec|e2e|cypress|docs?|\.github|\.vscode|\.husky|\.ctrlwhy|\.changeset)\/|\.(?:test|spec|stories)\.[cm]?[jt]sx?$|(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING|SECURITY)[^/]*$|\.(?:md|png|jpe?g|gif|svg|ico|webp|woff2?)$/i;
 const LOCK = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/;
 
-type Mark = (p: Played, t: Test) => string;
+export type Mark = (p: Played, t: Test) => string;
 
 /** What a request did, in a form two runs can be compared by. "ok" is what was recorded. `strict`: asking for it in another way isn't. */
 const marker = (strict?: boolean): Mark => (p, t) => {
@@ -57,7 +57,7 @@ const marker = (strict?: boolean): Mark => (p, t) => {
 };
 
 /** One private copy of the project and everything learned by running it. */
-class Case {
+export class Case {
   readonly byN: Map<number, Test>;
   readonly cache = new Map<string, Played>();
   private readonly began = Date.now();
@@ -238,23 +238,7 @@ export async function blameAnswer(o: FindOptions, n: number, field?: string): Pr
     const out: Blamed = { n, value: value(c.cache.get(c.head)!), searched: 0, ran: 0, ms: 0 };
     if (now === GONE) throw new Error(`The app doesn't start in a clean copy of ${c.head.slice(0, 7)}. ${c.cache.get(c.head)!.why || ""}`);
     const same: Mark = (p, t) => { const m = say(p, t); return m === GONE ? GONE : m === now ? "now" : "before"; };
-    let near = 0, far = -1, gone = -1;
-    for (let step = 1; ; step *= 2) {
-      const i = Math.min(near + step, c.history.length - 1);
-      if (i === near || c.late()) break;
-      const m = await c.see(c.history[i], n, same);
-      if (m === "now") { near = i; continue; }
-      if (m === "before") { far = i; break; }
-      // Too old to run with today's packages: find the oldest that still does.
-      gone = i;
-      let a = near, b = i;
-      while (b - a > 1 && !c.late()) {
-        const k = (a + b) >> 1, x = await c.see(c.history[k], n, same);
-        if (x === "now") a = k; else if (x === "before") { far = k; break; } else b = k;
-      }
-      near = a; gone = b;
-      break;
-    }
+    const { near, far, gone } = await reach(c, n, same);
     if (far < 0) {
       if (gone >= 0) out.stopped = { commit: (await readCommits(o.root, [c.history[gone]]))[0], why: c.cache.get(c.history[gone])!.why || "It doesn't start." };
       out.first = (await readCommits(o.root, [c.history[near]]))[0];
@@ -273,6 +257,30 @@ export async function blameAnswer(o: FindOptions, n: number, field?: string): Pr
     out.ms = c.ms();
     return out;
   } finally { await c.w.close(); }
+}
+
+/**
+ * How far back it has been like this, in steps that get longer. `near` is the oldest commit that was seen with today's answer,
+ * `far` one that had another answer (or -1), `gone` one that can't tell, because it doesn't start with today's packages (or -1).
+ */
+export async function reach(c: Case, n: number, same: Mark): Promise<{ near: number; far: number; gone: number }> {
+  let near = 0, far = -1, gone = -1;
+  for (let step = 1; ; step *= 2) {
+    const i = Math.min(near + step, c.history.length - 1);
+    if (i === near || c.late()) break;
+    const m = await c.see(c.history[i], n, same);
+    if (m === "now") { near = i; continue; }
+    if (m === "before") { far = i; break; }
+    // Too old to run with today's packages: find the oldest that still does.
+    let b = i;
+    while (b - near > 1 && !c.late()) {
+      const k = (near + b) >> 1, x = await c.see(c.history[k], n, same);
+      if (x === "now") near = k; else if (x === "before") { far = k; break; } else b = k;
+    }
+    gone = b;
+    break;
+  }
+  return { near, far, gone };
 }
 
 /** "items[0].price" of an answer. */
@@ -329,7 +337,7 @@ async function ignorable(root: string, states: string[]): Promise<Set<string>> {
  * The first state after `lo` that isn't `was` any more. Halves the distance each time. A commit that can't be started
  * is stepped over; if that leaves several, all of them are named.
  */
-async function firstOther(states: string[], lo: number, was: string, see: (s: string) => Promise<string>, aside: () => Promise<Set<string>>, late: () => boolean): Promise<{ index: number; unsure: string[] } | null> {
+export async function firstOther(states: string[], lo: number, was: string, see: (s: string) => Promise<string>, aside: () => Promise<Set<string>>, late: () => boolean): Promise<{ index: number; unsure: string[] } | null> {
   let hi = states.length - 1;
   if (hi <= lo) return null;
   const skip = states.length > 4 ? await aside() : new Set<string>();
@@ -464,4 +472,3 @@ async function movedPackages(root: string, from: string, locks: string[]): Promi
   return out;
 }
 
-export { DIRTY };

@@ -195,6 +195,30 @@ describe("the demo: from a changed answer to the reason", () => {
     assert.match(r.text, /POST \/orders total is 54\.55[\s\S]*It was 54\.56 before[\s\S]*changed in [0-9a-f]{7} Simplify the money helpers/);
   });
 
+  it("puts the commit next to every field of an answer", () => {
+    const r = run(dir, ["blame", "POST /orders", "--json"]);
+    const { status, fields } = JSON.parse(r.text);
+    assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, `${f.author}: ${f.title}`])), {
+      id: "Ann: A small shop: products and orders", total: "Sam: Simplify the money helpers", currency: "Mia: Say which currency a total is in",
+      items: "Sam: Count the items of an order", createdAt: "Ann: A small shop: products and orders",
+    });
+    assert.equal(status.value, 201);
+    assert.equal(fields.total.before, 54.56);
+    assert.deepEqual(Object.keys(fields).filter((k) => fields[k].madeUp), ["id", "createdAt"]);
+    assert.ok(Object.values(fields).every((f) => !f.earlier), "the first commit still runs");
+  });
+
+  it("says which fields come from changes that are not committed", () => {
+    const f = path.join(dir, "server.js"), was = fs.readFileSync(f, "utf8");
+    fs.writeFileSync(f, was.replace('currency: "EUR"', 'currency: "euro", paid: false'));
+    try {
+      const r = run(dir, ["blame", "POST /orders"]);
+      assert.match(r.text, /-------  you  not committed +"currency": "euro",   was "EUR"/);
+      assert.match(r.text, /-------  you  not committed +"paid": false,/);
+      assert.match(r.text, /[0-9a-f]{7}  Sam  3 months ago +"items": 1,/, "the rest keeps its commits");
+    } finally { fs.writeFileSync(f, was); }
+  });
+
   it("looks at one request, and can leave the search out", () => {
     const one = run(dir, ["test", "GET /products"]);
     assert.equal(one.code, 0, one.out);

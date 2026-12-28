@@ -27,7 +27,7 @@ exports.run = async function run() {
 
   await test("registers its commands", async () => {
     const all = await vscode.commands.getCommands(true);
-    for (const c of ["ctrlwhy.why", "ctrlwhy.check", "ctrlwhy.sync", "ctrlwhy.rules", "ctrlwhy.connectAgent", "ctrlwhy.signInGitHub", "ctrlwhy.search"]) assert.ok(all.includes(c), c);
+    for (const c of ["ctrlwhy.why", "ctrlwhy.check", "ctrlwhy.sync", "ctrlwhy.rules", "ctrlwhy.connectAgent", "ctrlwhy.signInGitHub", "ctrlwhy.search", "ctrlwhy.test"]) assert.ok(all.includes(c), c);
   });
 
   await test("reads the history on first open", async () => {
@@ -92,6 +92,27 @@ exports.run = async function run() {
     await until(() => JSON.parse(fs.readFileSync(cursor, "utf8")).mcpServers.ctrlwhy.args[0] === stable, 20000, `Cursor's MCP entry to point at ${stable}`);
     const mine = path.join(ext.extensionPath, "dist", "cli.js");
     assert.ok(fs.readFileSync(stable).equals(fs.readFileSync(mine)), "the copy is this version's CLI");
+    assert.ok(fs.existsSync(path.join(path.dirname(stable), "hook.js")), "with the file it puts into recorded apps");
+  });
+
+  await test("replays recorded requests and marks the line that changed an answer", async () => {
+    const money = vscode.Uri.file(path.join(root, "shop", "money.js"));
+    const report = await vscode.commands.executeCommand("ctrlwhy.test");
+    assert.equal(report.changed, 1, JSON.stringify(report).slice(0, 600));
+    const [d, ...more] = vscode.languages.getDiagnostics(money).filter((x) => x.source === "Ctrl+Why");
+    assert.ok(d && !more.length, "one mark in money.js");
+    assert.match(d.message, /^POST \/orders: total 54\.56 → 54\.55, since [0-9a-f]{7} "Simplify the money helpers" \(Sam, /);
+    assert.match(d.message, /Why it was that way: "Truncating was one cent short/);
+    const doc = await vscode.workspace.openTextDocument(money);
+    assert.match(doc.lineAt(d.range.start.line).text, /Math\.floor/);
+    // Fixed: the mark goes when the file is saved, and the next run is clean.
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(money, doc.lineAt(d.range.start.line).range, doc.lineAt(d.range.start.line).text.replace("Math.floor", "Math.round"));
+    await vscode.workspace.applyEdit(edit);
+    await doc.save();
+    await until(() => !vscode.languages.getDiagnostics(money).some((x) => x.source === "Ctrl+Why"), 5000, "the mark to go");
+    const after = await vscode.commands.executeCommand("ctrlwhy.test");
+    assert.ok(after.ok, JSON.stringify(after).slice(0, 600));
   });
 
   await test("offers an MCP server definition to the editor", async () => {

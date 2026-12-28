@@ -9,8 +9,10 @@
 - `ctrlwhy test` sends them again with no database. When an answer changes, it finds the commit, the line and the reason it was
   the other way, by running your app at older commits in a private copy.
 - `ctrlwhy accept --why "…"` keeps new answers that were meant, with the reason.
-- `ctrlwhy why "POST /orders" total` says since which commit that is the answer.
+- `ctrlwhy blame "POST /orders"` prints the answer with the commit, author and age next to every field.
+- `ctrlwhy why "POST /orders" total` says which line made it that, and why it was something else before.
 - `ctrlwhy demo` shows it on a small shop, with nothing to set up.
+- In VS Code, **Ctrl+Why: Replay recorded requests** marks the line that changed an answer.
 - PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, Prisma and HTTP services. Node 18 and later, on Windows, Mac and Linux.
 
 Everything Ctrl+Why did before works as it did. It is now described in [docs/history.md](docs/history.md).

@@ -6,22 +6,22 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/DhanushKenkiri/ctrlwhy" alt="MIT license"></a>
 </p>
 
-Record the real requests to your Node app. Change the code. When an answer changes, Ctrl+Why names the commit, the line
-and the reason, and proves it by running it.
+![ctrlwhy blame "POST /orders": the JSON answer with the commit, author and age next to every field. The total was 54.56 until a commit by Sam, 16 days ago](docs/img/blame.png)
 
-![ctrlwhy test: POST /orders answers 54.55 instead of 54.56. It names the commit, the line in money.js, and why it was written the other way](docs/img/demo.gif)
+Record the real requests to your Node app once. From then on you can ask which commit any field of an answer comes from. And
+when a change gives a different answer, `ctrlwhy test` fails and names the commit, the line and the reason.
 
 <p align="center">English · <a href="docs/README.zh-CN.md">简体中文</a></p>
 
 No database to start, no Docker, no account, no changes to your code. It runs on your machine, on Windows, Mac and Linux.
 
-## See it in ten seconds
+## Try it on a small shop
 
 ```bash
 npx ctrlwhy demo
 ```
 
-That makes a small shop in a temporary folder, with 13 commits and 5 requests that were recorded while it was talking to
+That makes a shop in a temporary folder, with 15 commits and 5 requests that were recorded while it was talking to
 Postgres. One commit changed an answer. You don't need Postgres to find it.
 
 ## On your app
@@ -33,6 +33,8 @@ npx ctrlwhy test                 # later, with the database switched off
 
 `record` keeps every request, and what Postgres, Redis and other APIs told your app while it answered, as one readable JSON
 file per request in `.ctrlwhy`. Commit that folder.
+
+![ctrlwhy test: POST /orders answers 54.55 instead of 54.56. It names the commit, the line in money.js, and why it was written the other way](docs/img/demo.gif)
 
 `test` starts your app, sends the same requests, and answers its queries from those files. If nothing changed, that takes
 a second or two. If something did, it goes looking:
@@ -47,10 +49,39 @@ next time somebody changes it.
 You can also just ask, like `git blame`:
 
 ```bash
-npx ctrlwhy why "POST /orders" total     # since which commit is that the total?
+npx ctrlwhy blame "POST /orders"         # the answer, with the commit next to every field
+npx ctrlwhy why "POST /orders" total     # which line made it that total, and why it was another one
 ```
 
-## On a real bug
+In VS Code, **Ctrl+Why: Replay recorded requests** marks the line in your editor:
+
+![VS Code: the line in money.js is underlined, and the Problems panel says which answer it changed, since which commit, and why it was the other way](docs/img/replay-in-vscode.png)
+
+## On real projects
+
+`git blame` can say who last touched a line. It can't say why an answer has the field it has, because that takes running it.
+[node-express-boilerplate](https://github.com/hagopj13/node-express-boilerplate) answers a sign-up with this, and one field has another
+history than the rest:
+
+```text
+$ npx ctrlwhy blame "POST /v1/auth/register"
+
+<e72ce4e  Mahdi Rashidi    6 years ago       "role": "user",
+ 412f3fe  Hagop Jamkojian  6 years ago       "isEmailVerified": false,
+<e72ce4e  Mahdi Rashidi    6 years ago       "name": "Ann",
+
+$ npx ctrlwhy why "POST /v1/auth/register" user.isEmailVerified
+
+POST /v1/auth/register changed in 412f3fe Correct typo
+
+  src/models/user.model.js:43
+  - isEmailVarified: {
+  + isEmailVerified: {
+
+31 commits searched in 12 runs, 7.8 s.
+```
+
+(Shortened. `<` means that it was like that before this commit too, but older ones don't start with the packages installed now.)
 
 [Kutt](https://github.com/thedevs-network/kutt) is a URL shortener on Express, Postgres and Redis. In v3.2.9, creating a link
 [stopped working](https://github.com/thedevs-network/kutt/issues/1090), and v3.2.10 fixed it the same day. We recorded 15 requests on
