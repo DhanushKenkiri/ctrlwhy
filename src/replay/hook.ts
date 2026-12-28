@@ -13,6 +13,8 @@ import { Pairs, Same, type Difference } from "./same";
 import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
 import { notTheApp, watchNames } from "./names";
+import { watchPrisma } from "./prisma";
+import { watchSqlite } from "./sqlite";
 import { watchKeys } from "./wire/keys";
 import type { Actor, Context, Listener, Stage, Wire } from "./wire/wire";
 
@@ -242,7 +244,10 @@ function attach(sock: Tapped, tap: Tap): void {
 }
 
 function listenIn(): void {
-  watchNames({ heard: (call) => { say({ t: "call", n: asking()?.n || 0, call }); } });
+  const heard = (call: Call): void => { say({ t: "call", n: asking()?.n || 0, call }); };
+  watchNames({ heard });
+  watchPrisma({ heard });
+  watchSqlite({ heard });
   const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
   net.Server.prototype.listen = function (this: net.Server, ...a: unknown[]) { return notTheApp(() => listen.apply(this, a)); } as typeof net.Server.prototype.listen;
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
@@ -352,6 +357,8 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
 
 function playAll(): void {
   watchNames({ find: (ask, args) => look(flights.getStore(), "dns", ask, args) });
+  watchPrisma({ find: (ask, args) => look(flights.getStore(), "prisma", ask, args) });
+  watchSqlite({ find: (ask, args) => look(flights.getStore(), "sqlite", ask, args) });
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
     const o = optionsOf(args);
     if (o.path && !isDatabaseSocket(o.path)) return (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);

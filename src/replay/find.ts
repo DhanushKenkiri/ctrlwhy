@@ -16,16 +16,20 @@ export interface Seen {
 }
 
 const READS: Record<string, RegExp> = {
-  sql: /^\s*(?:\/\*[\s\S]*?\*\/\s*)?(?:select|show|explain|values|table|set|describe|desc|with(?![\s\S]*\b(?:insert\s+into|update\s+\S+\s+set|delete\s+from)\b))\b(?![\s\S]*\binto\s+outfile\b)/i,
+  sql: /^\s*(?:\/\*[\s\S]*?\*\/\s*)?(?:select|show|pragma|explain|values|table|set|describe|desc|with(?![\s\S]*\b(?:insert\s+into|update\s+\S+\s+set|delete\s+from)\b))\b(?![\s\S]*\binto\s+outfile\b)/i,
   redis: /^(?:GET|MGET|HGET|HMGET|HGETALL|HKEYS|HVALS|HLEN|HEXISTS|EXISTS|TTL|PTTL|TYPE|STRLEN|GETRANGE|KEYS|SCAN|HSCAN|SSCAN|ZSCAN|SMEMBERS|SISMEMBER|SMISMEMBER|SCARD|LRANGE|LLEN|LINDEX|ZRANGE\w*|ZREVRANGE\w*|ZSCORE|ZMSCORE|ZCARD|ZCOUNT|ZRANK|ZREVRANK|XRANGE|XREVRANGE|XLEN|XINFO\b.*|XREAD|PING|DBSIZE|TIME|SCRIPT EXISTS|SCRIPT LOAD|JSON\.GET|JSON\.MGET|FT\.SEARCH)$/i,
   http: /^(?:GET|HEAD|OPTIONS) /,
   dns: /^/,
+  prisma: /^(?:find|aggregate|groupBy|count|begin|dmmf)/,
   mongodb: /^(?:find|aggregate|count|distinct|getMore|listCollections|listIndexes|hello|ping|killCursors|explain)\b/,
 };
 
+const SQL = new Set(["postgres", "mysql", "sqlite"]);
+
 /** A call that changes something out there. Those matter even when the answer to the user stays the same. */
 export function writes(c: Asked): boolean {
-  const kind = c.to === "postgres" || c.to === "mysql" ? "sql" : c.to;
+  if (c.to === "prisma" && /^(?:queryRaw|batch of)/.test(c.ask)) return c.ask.startsWith("batch") ? c.ask.slice(9).split(", ").some((x) => !READS.prisma.test(x)) : !READS.sql.test(String((c.with as { arguments?: { query?: string } })?.arguments?.query || ""));
+  const kind = SQL.has(c.to) ? "sql" : c.to;
   if (kind === "mongodb" && /^aggregate\b/.test(c.ask) && /\$(?:out|merge)"/.test(JSON.stringify(c.with ?? null))) return true;
   return READS[kind] ? !READS[kind].test(c.ask) : true;
 }
@@ -33,7 +37,8 @@ export function writes(c: Asked): boolean {
 /** What a driver asks once per connection: "select version()", "SHOW server_encoding". Pools open connections whenever
  *  they like, so these belong to no request. */
 export function setsUp(c: Asked): boolean {
-  if (c.to !== "postgres" && c.to !== "mysql") return false;
+  if (c.to === "prisma") return c.ask === "dmmf";
+  if (!SQL.has(c.to)) return false;
   if (!READS.sql.test(c.ask) || /\b(?:nextval|setval|random|rand|uuid\w*|gen_\w+|now|pg_(?:advisory|notify|try)\w*|get_lock)\s*\(/i.test(c.ask)) return false;
   const from = [...c.ask.matchAll(/\b(?:from|join)\s+["`]?([\w.]+)/gi)].map((m) => m[1]);
   return from.every((t) => /^(?:pg_|information_schema)/i.test(t)) && !(from.length === 0 && Array.isArray(c.with) && c.with.length > 0);
@@ -56,11 +61,11 @@ export function alike(a: string, b: string): number {
 
 const thing = (c: Asked): string => {
   if (c.to === "http") return c.ask.split("?")[0];
-  if (c.to === "postgres" || c.to === "mysql") {
+  if (SQL.has(c.to)) {
     const s = squeeze(c.ask).toLowerCase();
     return `${s.split(" ")[0]} ${s.match(/\b(?:from|into|update|table)\s+(?:only\s+)?["`]?([\w."`]+)/)?.[1] || ""}`.replace(/["`]/g, "");
   }
-  if (c.to === "mongodb") return c.ask;
+  if (c.to === "mongodb" || c.to === "prisma" || c.to === "dns") return c.ask;
   return `${c.ask} ${Array.isArray(c.with) ? String(c.with[0]).split(":")[0] : ""}`;
 };
 

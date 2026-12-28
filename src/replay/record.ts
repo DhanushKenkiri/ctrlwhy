@@ -148,7 +148,7 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[]):
       const before = JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]);
       if (!res || !res.answer) r.skip = res?.error || (res ? "It was not answered." : p.why) || "It was not answered.";
       else if (res.seen.unknown.length) r.skip = `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`;
-      else if (res.differs.some((d) => d.at === "status")) r.skip = `It answered ${res.answer.status} instead of ${r.response.status} when replayed.`;
+      else if (res.differs.some((d) => d.at === "status")) r.skip = `It answered ${res.answer.status} instead of ${r.response.status} when replayed.${res.trouble ? ` ${res.trouble.message}` : ""}`;
       else if (res.differs.length || res.seen.changed.length || (round < 3 && res.seen.missing.length)) {
         const made = new Set(r.made);
         if (round === 0) for (const d of [...res.differs, ...res.seen.changed.flatMap((c) => c.differs)]) if (typeof d.was === "string" && typeof d.now === "string") for (const m of madeUp(d.was, d.now)) made.add(m);
