@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0
+## 0.7.0 (2026-12-29)
 
 **Record your app's real requests, and find the commit that changed an answer.**
 
