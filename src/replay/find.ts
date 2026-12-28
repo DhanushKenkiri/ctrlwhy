@@ -3,7 +3,7 @@ import type { Call, Json, Recording } from "./format";
 import { Pairs, Same, type Difference } from "./same";
 
 export interface Asked { to: string; ask: string; with?: Json }
-export interface Changed { was: Asked; now: Asked; differs: Difference[] }
+export interface Changed { was: Asked; now: Asked; differs: Difference[]; at?: number }
 
 /** What a replayed request did besides answering. */
 export interface Seen {
@@ -12,12 +12,14 @@ export interface Seen {
   extra: Asked[];       // asked more often than recorded
   changed: Changed[];   // the closest recorded call, answered with what that one got
   unknown: Asked[];     // nothing like it in the recording
+  beside?: Asked[];     // the same, but perhaps asked by a job in the background
 }
 
 const READS: Record<string, RegExp> = {
   sql: /^\s*(?:\/\*[\s\S]*?\*\/\s*)?(?:select|show|explain|values|table|set|describe|desc|with(?![\s\S]*\b(?:insert\s+into|update\s+\S+\s+set|delete\s+from)\b))\b(?![\s\S]*\binto\s+outfile\b)/i,
   redis: /^(?:GET|MGET|HGET|HMGET|HGETALL|HKEYS|HVALS|HLEN|HEXISTS|EXISTS|TTL|PTTL|TYPE|STRLEN|GETRANGE|KEYS|SCAN|HSCAN|SSCAN|ZSCAN|SMEMBERS|SISMEMBER|SMISMEMBER|SCARD|LRANGE|LLEN|LINDEX|ZRANGE\w*|ZREVRANGE\w*|ZSCORE|ZMSCORE|ZCARD|ZCOUNT|ZRANK|ZREVRANK|XRANGE|XREVRANGE|XLEN|XINFO\b.*|XREAD|PING|DBSIZE|TIME|SCRIPT EXISTS|SCRIPT LOAD|JSON\.GET|JSON\.MGET|FT\.SEARCH)$/i,
   http: /^(?:GET|HEAD|OPTIONS) /,
+  dns: /^/,
   mongodb: /^(?:find|aggregate|count|distinct|getMore|listCollections|listIndexes|hello|ping|killCursors|explain)\b/,
 };
 
@@ -26,6 +28,15 @@ export function writes(c: Asked): boolean {
   const kind = c.to === "postgres" || c.to === "mysql" ? "sql" : c.to;
   if (kind === "mongodb" && /^aggregate\b/.test(c.ask) && /\$(?:out|merge)"/.test(JSON.stringify(c.with ?? null))) return true;
   return READS[kind] ? !READS[kind].test(c.ask) : true;
+}
+
+/** What a driver asks once per connection: "select version()", "SHOW server_encoding". Pools open connections whenever
+ *  they like, so these belong to no request. */
+export function setsUp(c: Asked): boolean {
+  if (c.to !== "postgres" && c.to !== "mysql") return false;
+  if (!READS.sql.test(c.ask) || /\b(?:nextval|setval|random|rand|uuid\w*|gen_\w+|now|pg_(?:advisory|notify|try)\w*|get_lock)\s*\(/i.test(c.ask)) return false;
+  const from = [...c.ask.matchAll(/\b(?:from|join)\s+["`]?([\w.]+)/gi)].map((m) => m[1]);
+  return from.every((t) => /^(?:pg_|information_schema)/i.test(t)) && !(from.length === 0 && Array.isArray(c.with) && c.with.length > 0);
 }
 
 const squeeze = (s: string): string => s.replace(/\s+/g, " ").trim();
@@ -61,7 +72,7 @@ export class Finder {
     this.used = calls.map(() => false);
   }
 
-  find(to: string, ask: string, args: Json | undefined): Call | undefined {
+  find(to: string, ask: string, args: Json | undefined, lost = false): Call | undefined {
     this.seen.calls++;
     const list = this.calls;
     const free = (i: number): boolean => !this.used[i];
@@ -70,16 +81,18 @@ export class Finder {
     const json = JSON.stringify(args);
     let i = list.findIndex((c, n) => free(n) && text(c) && JSON.stringify(this.same.pairs.deep(c.with)) === json);
     if (i >= 0) return use(i);
-    i = list.findIndex((c, n) => free(n) && text(c) && this.tries(c.with, args));
+    i = list.findIndex((c, n) => free(n) && text(c) && this.tries(c.with, args, c.varies));
     if (i >= 0) return use(i);
     const flat = squeeze(ask);
-    i = list.findIndex((c, n) => free(n) && c.to === to && this.same.text(squeeze(c.ask), flat) && this.tries(c.with, args));
+    i = list.findIndex((c, n) => free(n) && c.to === to && (c.varies?.includes("ask") ? alike(c.ask, ask) > 0.8 : this.same.text(squeeze(c.ask), flat)) && this.tries(c.with, args, c.varies));
     if (i >= 0) return use(i);
     // Asked before with the same words: the answer is known, but it is one call more than there was.
-    i = list.findIndex((c) => text(c) && this.tries(c.with, args));
+    i = list.findIndex((c) => text(c) && this.tries(c.with, args, c.varies));
+    if (i >= 0 && setsUp(list[i])) return this.answer(list[i]);
     if (i >= 0) { this.seen.extra.push({ to, ask, with: args }); return this.answer(list[i]); }
     const old = this.boot?.known(to, ask, args);
     if (old) return old;
+    if (lost) { const c = this.boot?.known(to, ask, args); if (c) return c; }
     // Something close: the app asks for it differently now. It gets the old answer, and the change is reported.
     const what = thing({ to, ask, with: args });
     let best = -1, top = 0.55;
@@ -91,8 +104,13 @@ export class Finder {
     if (best >= 0) {
       const c = list[best];
       const differs = this.same.compare({ ask: squeeze(c.ask), ...(c.with === undefined ? {} : { with: c.with }) }, { ask: flat, ...(args === undefined ? {} : { with: args }) });
-      this.seen.changed.push({ was: bare(c), now: { to, ask, with: args }, differs });
+      this.seen.changed.push({ was: bare(c), now: { to, ask, with: args }, differs, at: best });
       return use(best);
+    }
+    if (lost && this.boot) {
+      const c = this.boot.find(to, ask, args);
+      if (!c) (this.seen.beside ||= []).push({ to, ask, with: args });
+      return c;
     }
     this.seen.unknown.push({ to, ask, with: args });
     return undefined;
@@ -116,20 +134,20 @@ export class Finder {
   }
 
   finish(): Seen {
-    this.calls.forEach((c, i) => { if (!this.used[i]) this.seen.missing.push(bare(c)); });
+    this.calls.forEach((c, i) => { if (!this.used[i] && !setsUp(c)) this.seen.missing.push(bare(c)); });
     return this.seen;
   }
 
-  left(): number { return this.used.filter((u) => !u).length; }
+  left(): number { return this.calls.filter((c, i) => !this.used[i] && !setsUp(c)).length; }
 
   private answer(c: Call): Call { return { ...c, answer: this.same.pairs.deep(c.answer) }; }
 
   /** Equal but for made-up values. Pairs found on the way only stay when everything fits. */
-  private tries(was: Json | undefined, now: Json | undefined): boolean {
+  private tries(was: Json | undefined, now: Json | undefined, varies?: string[]): boolean {
     if (was === undefined && now === undefined) return true;
     const p = this.same.pairs;
     const a = new Map(p.now), b = new Map(p.was);
-    if (!this.same.compare(was, now, "", [], 1).length) return true;
+    if (!this.same.compare(was, now, "with", [], 1, varies).length) return true;
     p.now.clear(); a.forEach((v, k) => p.now.set(k, v));
     p.was.clear(); b.forEach((v, k) => p.was.set(k, v));
     return false;
@@ -139,8 +157,8 @@ export class Finder {
 const bare = (c: Call): Asked => ({ to: c.to, ask: c.ask, with: c.with });
 
 /** Everything the app was given while it answered this request. */
-export function given(r: Recording, pairs: Pairs, slack: number): Same {
-  const s = new Same(pairs, slack);
+export function given(r: Recording, pairs: Pairs, slack: () => number): Same {
+  const s = new Same(pairs, slack, new Set(r.made));
   s.know(r.request);
   s.know(r.headers);
   s.know(r.body);

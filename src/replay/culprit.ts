@@ -35,6 +35,8 @@ export interface FindOptions {
   onStep?: (text: string) => void;
 }
 
+const began = Date.now();
+const debug = (s: string): void => { if (process.env.CTRLWHY_DEBUG) console.error(`${((Date.now() - began) / 1000).toFixed(1)} ${s.slice(0, 200)}`); };
 const DIRTY = "working folder";
 const GONE = "?";                 // could not be run at this commit
 
@@ -81,6 +83,7 @@ class Case {
   async run(at: string): Promise<Played> {
     const known = this.cache.get(at);
     if (known) return known;
+    debug(`run ${at.slice(0, 7)}`);
     this.o.onStep?.(at === DIRTY ? "running your changes" : `running ${at.slice(0, 7)}`);
     await this.place(at);
     const p = await this.w.run(this.only, this.last);
@@ -118,6 +121,7 @@ class Case {
       if (!tried.has(k)) {
         if (this.late()) tried.set(k, null);
         else {
+          debug(`back ${key(list)}`);
           this.o.onStep?.(`putting ${list.length === 1 ? "one change" : `${list.length} changes`} back`);
           await this.place(sha);
           await putBack(root, this.w, parent, to, list);
@@ -130,17 +134,23 @@ class Case {
     const main = all.filter((h) => !ASIDE.test(h.file) && !LOCK.test(h.file));
     const start = main.length && await fixes(main) ? main : all.length && main.length !== all.length && await fixes(all) ? all : null;
     if (!start) { cause.hunks = tidy(main.slice(0, 3)); return { cause }; }
-    const least = await smallest(start, fixes);
+    // The app itself may have said where it went wrong.
+    const point = cause.results.get(n)?.trouble;
+    const file = point?.file && path.posix.join(this.w.sub.replace(/\\/g, "/"), point.file);
+    const spot = file ? main.find((h) => h.file === file && !h.whole && point!.line! >= h.at && point!.line! < h.at + Math.max(1, h.now.length)) : undefined;
+    const near = start.filter((h) => h.file === file);
+    const least = await smallest(spot && near.length < start.length && await fixes(near) ? near : start, fixes);
+    if (spot && !least.includes(spot) && await fixes([...least, spot])) least.push(spot);
     cause.proven = true;
     // A block that was rewritten: which words of it?
-    const c = least.length === 1 && !least[0].whole ? cut(least[0]) : null;
+    const c = least.length === 1 && !least[0].whole && !spot ? cut(least[0]) : null;
     if (c) {
       const h = least[0], began = Date.now(), runs = this.w.runs;
-      const slow = (): boolean => this.late() || Date.now() - began > 25_000 || this.w.runs - runs > 40;
+      const slow = (): boolean => this.late() || Date.now() - began > 12_000 || this.w.runs - runs > 14;
       const back = async (e: Edit[]): Promise<boolean> => !slow() && await fixes([undo(h, c, e)]);
       let few: Edit[] | undefined;
-      for (const e of likely(c).slice(0, 12)) if (await back([e])) { few = [e]; break; }
-      few ||= c.edits.length > 2 ? await smallest(c.edits, back) : c.edits;
+      for (const e of likely(c).slice(0, 6)) if (await back([e])) { few = [e]; break; }
+      few ||= c.edits.length > 2 && c.edits.length <= 12 ? await smallest(c.edits, back) : c.edits;
       if (few.length < c.edits.length) { cause.hunks = [shown(h, c, few)]; return { cause, healed: tried.get(key([undo(h, c, few)])) || undefined }; }
     }
     cause.hunks = tidy(least);
@@ -170,15 +180,14 @@ export async function findCauses(o: FindOptions): Promise<Found> {
       const states = c.history.slice(0, at.get(good)! + 1).reverse();
       if (c.dirty.length) states.push(DIRTY);
       found.commits = Math.max(found.commits, states.length - 1);
-      const end = c.dirty.length ? mark(o.now, t) : await c.see(c.head, n);
-      if (end === "ok") {
-        add(found.outside, n, { why: "A clean copy of this commit still gives the recorded answer.", hints: ["Something git doesn't track is different in your folder, such as .env, a build folder or node_modules."] });
-        continue;
-      }
+      const end = mark(o.now, t);
+      let clean = false;
       let lo = 0, was = "ok";
       for (let round = 0; round < 3; round++) {
         const hit = await firstOther(states, lo, was, (s) => c.see(s, n), c.aside(states), () => c.late());
         if (!hit) break;
+        // Until here the newest commit was taken to be what is in your folder. Now it has to show it.
+        if (states[hit.index] === c.head && await c.see(c.head, n) === "ok") { clean = true; break; }
         const { cause, healed } = await c.prove(n, states, hit.index, was, hit.unsure);
         // The same lines often break several requests. Those need no search of their own.
         const then = states[hit.index] === DIRTY ? o.now : c.cache.get(states[hit.index])!, before = healed || c.cache.get(cause.parent);
@@ -191,7 +200,8 @@ export async function findCauses(o: FindOptions): Promise<Found> {
         if (after === end || c.late()) break;
         lo = hit.index; was = after;                             // changed again later: look for that one too
       }
-      if (!has(n)) add(found.outside, n, { why: "It could not be traced to one commit.", hints: [] });
+      if (clean) add(found.outside, n, { why: "A clean copy of this commit still gives the recorded answer.", hints: ["Something git doesn't track is different in your folder, such as .env, a build folder or node_modules."] });
+      else if (!has(n)) add(found.outside, n, { why: "It could not be traced to one commit.", hints: [] });
     }
   } finally {
     found.ran = c.w.runs;

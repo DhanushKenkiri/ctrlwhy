@@ -8,9 +8,11 @@ import * as https from "node:https";
 import * as net from "node:net";
 import * as path from "node:path";
 import { packBody, unpackBody, type Answer, type App, type Call, type Json, type Obj, type Recording } from "./format";
-import { Finder, given, type Asked, type Seen } from "./find";
+import { Finder, given, setsUp, type Asked, type Seen } from "./find";
 import { Pairs, Same, type Difference } from "./same";
+import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
+import { notTheApp, watchNames } from "./names";
 import { watchKeys } from "./wire/keys";
 import type { Actor, Context, Listener, Stage, Wire } from "./wire/wire";
 
@@ -18,6 +20,9 @@ export interface Result {
   t: "result"; n: number; answer: Answer | null; differs: Difference[]; seen: Seen; ms: number; error?: string;
   /** What to write down if this is the right answer from now on, with the recording's own ids and times in it. */
   keep?: { answer: Answer; asks: Asked[] };
+  /** What the app printed meanwhile. The command line turns it into `trouble`. */
+  said?: string;
+  trouble?: Trouble;
 }
 
 // The object the app gets from require("tls"), not a copy of it: its connect() is replaced below.
@@ -140,7 +145,7 @@ for (const S of [nodeHttp.Server, https.Server]) {
 /** The app sees the time at which the request was recorded, so a login token from last month is still valid. */
 function turnBackTheClock(base: number): void {
   const Real = Date;
-  const now = (): number => realNow() + (flights.getStore()?.shift ?? base);
+  const now = (): number => realNow() + (flights.getStore()?.shift ?? current?.shift ?? base);
   const Clock = function (this: unknown, ...a: unknown[]): unknown {
     if (!new.target) return new Real(now()).toString();
     return Reflect.construct(Real, a.length ? a : [now()], (new.target as unknown) === Clock ? Real : new.target);
@@ -179,15 +184,18 @@ function fast(sock: net.Socket): Fast | null {
   return { cb, buffer: () => (make && typeof o[make] === "function" ? (o[make] as () => Uint8Array)() : o[buffer!] as Uint8Array) };
 }
 
+/** Who asked. `lost`: nobody we know of, so it goes to the one request that is open, if there is one. */
+interface Heard { ctx?: Ctx; lost?: boolean }
 const TAP = Symbol("ctrlwhy.tap");
-interface Tap { host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
+let lines = 0;
+interface Tap { id: number; host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
 type Tapped = net.Socket & { [TAP]?: Tap; [ACT]?: Acting; encrypted?: boolean };
 
 function attach(sock: Tapped, tap: Tap): void {
   sock[TAP] = tap;
   const secure = Boolean(sock.encrypted);
   const heard = {
-    call: (ctx: Context, call: Call) => say({ t: "call", n: (ctx as Ctx | undefined)?.n || 0, call }),
+    call: (ctx: Context, call: Call) => { const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined }); },
     hello: (info: Json) => say({ t: "hello", host: tap.host, is: tap.wire!.name, info }),
     cannot: (what: string) => say({ t: "cannot", what }),
   };
@@ -202,7 +210,7 @@ function attach(sock: Tapped, tap: Tap): void {
   const hear = (side: 0 | 1, b: Buffer): void => {
     if (tap.off || sock[TAP] !== tap || !b.length) return;
     try {
-      const ctx = asking();
+      const store = flights.getStore(), ctx: Heard = { ctx: asking(), lost: !store || store.done };
       if (!tap.listener) {
         tap.early.push([side, Buffer.from(b), ctx]);
         const port = Number(tap.host.split(":").pop());
@@ -234,18 +242,21 @@ function attach(sock: Tapped, tap: Tap): void {
 }
 
 function listenIn(): void {
+  watchNames({ heard: (call) => { say({ t: "call", n: asking()?.n || 0, call }); } });
+  const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
+  net.Server.prototype.listen = function (this: net.Server, ...a: unknown[]) { return notTheApp(() => listen.apply(this, a)); } as typeof net.Server.prototype.listen;
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
     const o = optionsOf(args);
-    const r = (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);
-    if (!o.path || isDatabaseSocket(o.path)) attach(this, { host: hostOf(o as never), early: [] });
+    const r = notTheApp(() => (realConnect as (...a: unknown[]) => net.Socket).apply(this, args));
+    if (!o.path || isDatabaseSocket(o.path)) attach(this, { id: ++lines, host: hostOf(o as never), early: [] });
     return r;
   } as typeof net.Socket.prototype.connect;
   // Postgres and MySQL start in the clear and then wrap the same connection in TLS.
   (tls as { connect: unknown }).connect = function (...args: unknown[]) {
-    const s = (realTls as (...a: unknown[]) => Tapped)(...args);
+    const s = notTheApp(() => (realTls as (...a: unknown[]) => Tapped)(...args));
     const under = (args[0] as { socket?: Tapped } | undefined)?.socket;
     const tap = under?.[TAP];
-    if (under && tap) { under[TAP] = undefined; attach(s, tap.listener ? { ...tap } : { host: tap.host, early: [] }); }
+    if (under && tap) { under[TAP] = undefined; attach(s, tap.listener ? { ...tap } : { id: tap.id, host: tap.host, early: [] }); }
     return s;
   };
 }
@@ -288,7 +299,7 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
       end: () => { setImmediate(() => { if (!acting.to.destroyed) acting.to.push(null); }); },
       hello: app.services[host]?.hello ?? Object.values(app.services).find((s) => s.is === acting.wire?.name)?.hello ?? null,
       host, secure,
-      find: (ctx, to, ask, args) => finderOf(ctx).find(to, ask, args),
+      find: look,
       peek: (ctx, to, ask) => finderOf(ctx).peek(to, ask),
     };
   }
@@ -340,6 +351,7 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
 }
 
 function playAll(): void {
+  watchNames({ find: (ask, args) => look(flights.getStore(), "dns", ask, args) });
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
     const o = optionsOf(args);
     if (o.path && !isDatabaseSocket(o.path)) return (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);
@@ -369,7 +381,7 @@ function playAll(): void {
     const x = a[0];
     if (typeof x === "number" || (typeof x === "string" && /^\d+$/.test(x))) { this[ASKED] = Number(x); a[0] = 0; }
     else if (x && typeof x === "object" && "port" in x && (x as { port?: unknown }).port !== undefined) { this[ASKED] = Number((x as { port: unknown }).port); a[0] = { ...x, port: 0 }; }
-    return listen.apply(this, a);
+    return notTheApp(() => listen.apply(this, a));
   } as typeof net.Server.prototype.listen;
 }
 const ASKED = Symbol("ctrlwhy.port");
@@ -386,6 +398,11 @@ let started = false;
 
 const finderOf = (ctx: Context): Finder => { const c = ctx as Ctx | undefined; return (c && c !== current && current ? current : c || current)?.finder || boot; };
 
+/** What nobody asked for in particular may come from a job in the background: then it is no news about the request. */
+function look(ctx: Context, to: string, ask: string, args: Json | undefined): Call | undefined {
+  return finderOf(ctx).find(to, ask, args, !ctx || (ctx as Ctx).done);
+}
+
 function listening(server: nodeHttp.Server): void {
   const a = server.address();
   if (!a || typeof a === "string") return;
@@ -398,11 +415,31 @@ function listening(server: nodeHttp.Server): void {
   if (!started && ([...want].every((p) => open.has(p!)) || open.size >= want.size)) { started = true; setTimeout(() => { void drive(); }, 30); }
 }
 
+/** What the app prints while it answers, through console.log or straight to the terminal the way loggers do. */
+let said = "";
+function overhear(): void {
+  const keep = (x: unknown): void => { if (current && said.length < 20_000) said += typeof x === "string" ? x : x instanceof Uint8Array ? Buffer.from(x).toString("utf8") : ""; };
+  for (const s of [process.stdout, process.stderr]) {
+    const { write } = s;
+    s.write = function (this: NodeJS.WriteStream, ...a: unknown[]) { keep(a[0]); return (write as (...x: unknown[]) => boolean).apply(this, a); } as typeof s.write;
+  }
+  const f = require("node:fs") as unknown as Record<string, (...a: unknown[]) => unknown>;
+  for (const k of ["write", "writeSync"]) { const real = f[k]; f[k] = function (this: unknown, ...a: unknown[]) { if (a[0] === 1 || a[0] === 2) keep(a[1]); return real.apply(this, a); }; }
+}
+
+const workers: number[] = [];
+function countWorkers(): void {
+  const { ChildProcess } = require("node:child_process") as { ChildProcess: { prototype: { spawn(...a: unknown[]): unknown; pid?: number } } };
+  const { spawn } = ChildProcess.prototype;
+  ChildProcess.prototype.spawn = function (this: { pid?: number }, ...a: unknown[]) { const r = spawn.apply(this as never, a); if (this.pid) workers.push(this.pid); return r; };
+}
+
 async function drive(): Promise<void> {
   const pairs = new Pairs();
   for (const { n, r } of tests) say(await one(n, r, pairs));
   say({ t: "end", boot: boot.seen });
   // Nothing after this matters, and leaving is quicker than being stopped from outside.
+  for (const pid of workers) { try { process.kill(pid, "SIGKILL"); } catch { /* it had left */ } }
   setTimeout(() => (process as unknown as { reallyExit(n: number): void }).reallyExit(0), 5);
 }
 
@@ -411,8 +448,10 @@ const LIMIT = Number(process.env.CTRLWHY_LIMIT) || 10_000;
 
 async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
   const began = realNow();
-  const same = given(r, pairs, r.took + 1500);
+  // Both started at the same moment, so a time they wrote down can only be as far apart as they took, and a rounded second.
+  const same = given(r, pairs, () => Math.max(r.took, realNow() - began) + 1100);
   const finder = new Finder(r.calls, same, boot);
+  said = "";
   current = { n, at: began, shift: Date.parse(r.at) - began, finder };
   const [method, url] = r.request.split(/ ([\s\S]*)/);
   const door = open.get(r.port!) || [...open.values()][0];
@@ -439,12 +478,13 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
     for (let i = 0; i < 40 && finder.left(); i++) await wait(i < 5 ? 1 : 5);
   } catch (e) { error = (e as Error).message; }
   answered = null;
+  current.done = true;
   const was = clean(r.response, r.varies), now = answer ? clean(answer, r.varies) : null;
   const differs = now ? same.compare(was as unknown as Json, now as unknown as Json) : [];
   current = null;
   const seen = finder.finish();
   const keep = answer && (differs.length || seen.changed.length) ? { answer: pairs.deep(answer as unknown as Json, "toWas") as unknown as Answer, asks: seen.changed.map((c) => pairs.deep(c.now as unknown as Json, "toWas") as unknown as Asked) } : undefined;
-  return { t: "result", n, answer, differs, seen, ms: realNow() - began, error, keep };
+  return { t: "result", n, answer, differs, seen, ms: realNow() - began, error, keep, said: said && (error || answer!.status >= 400 || differs.length) ? said : undefined };
 }
 
 const HEADERS_THAT_FOLLOW = new Set(["date", "connection", "keep-alive", "content-length", "transfer-encoding", "etag", "content-encoding", "x-ctrlwhy-request"]);
@@ -480,13 +520,17 @@ if (mode === "record" && out) {
   const load = <T>(f: string, or: T): T => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as T; } catch { return or; } };
   app = load("app.json", app);
   const last = Number(process.env.CTRLWHY_LAST || Infinity);
+  const leave = new Set((process.env.CTRLWHY_LEAVE || "").split(",").filter(Boolean).map(Number));
   const only = process.env.CTRLWHY_ONLY ? new Set(process.env.CTRLWHY_ONLY.split(",").map(Number)) : null;
   tests = fs.existsSync(path.join(dir, "requests")) ? fs.readdirSync(path.join(dir, "requests")).filter((f) => /^\d+.*\.json$/.test(f)).sort()
-    .map((f) => ({ n: parseInt(f, 10), r: load<Recording>(path.join("requests", f), null as never) })).filter((t) => t.r && !t.r.skip && t.n <= last && (!only || only.has(t.n))) : [];
-  const calls = load<Call[]>("boot.json", []);
+    .map((f) => ({ n: parseInt(f, 10), r: load<Recording>(path.join("requests", f), null as never) })).filter((t) => t.r && !t.r.skip && !leave.has(t.n) && t.n <= last && (!only || only.has(t.n))) : [];
+  const calls = [...load<Call[]>("boot.json", []), ...tests.flatMap((t) => t.r.calls.filter(setsUp))];
   boot = new Finder(calls, new Same());
   turnBackTheClock(Date.parse(app.at) - realNow());
   playAll();
   watchKeys();
+  countWorkers();
+  overhear();
+  process.on("exit", () => { if (current) say({ t: "died", n: current.n }); });
   syncBuiltinESMExports();
 }

@@ -1,8 +1,9 @@
 // When are two answers the same? Ids, tokens and times that the app makes up differ on every run. Ignoring every id and
 // every date would hide real bugs, such as an answer that carries somebody else's id. So a value may differ only when
 // the app made it up: it has the shape of something random, and it came neither from the request nor from a database.
-// And it has to stay consistent: the id that was inserted is the id that comes back.
-import type { Json } from "./format";
+// Short ones ("qzKqqr") have no shape. Those are learned by replaying once right after recording: what differs between
+// two runs of the same code was made up. And it has to stay consistent: the id that was inserted is the id that comes back.
+import type { Json, Obj } from "./format";
 
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -80,10 +81,22 @@ export class Pairs {
   }
 }
 
+const WORD = /[A-Za-z0-9]/;
 function swap(s: string, map: Map<string, string>): string {
-  if (s.length < 12) return s;
+  if (s.length < SHORT) return s;
   for (const [a, b] of map) {
-    if (s.includes(a)) s = s.split(a).join(b);
+    if (s.includes(a)) {
+      if (a.length >= 12) s = s.split(a).join(b);
+      else {                               // a short one only counts as a whole word
+        let out = "", from = 0;
+        for (let i = s.indexOf(a); i >= 0; i = s.indexOf(a, i + a.length)) {
+          if ((i > 0 && WORD.test(s[i - 1])) || (i + a.length < s.length && WORD.test(s[i + a.length]))) continue;
+          out += s.slice(from, i) + b;
+          from = i + a.length;
+        }
+        s = out + s.slice(from);
+      }
+    }
     else if (/[%+/=:]/.test(a) || a.includes(" ")) { const ea = encodeURIComponent(a); if (ea !== a && s.includes(ea)) s = s.split(ea).join(encodeURIComponent(b)); }
   }
   return s;
@@ -93,7 +106,8 @@ export class Same {
   /** Everything the request and the databases said. A value from here is never made up. */
   private given = new Set<string>();
 
-  constructor(readonly pairs = new Pairs(), private slack = 1500) {}
+  /** `slack`: how far apart two times of the same moment may be. `made`: what this app was seen to make up, whatever it looks like. */
+  constructor(readonly pairs = new Pairs(), private slack = (): number => 1500, private made: ReadonlySet<string> = new Set()) {}
 
   know(v: Json | undefined, except?: Set<string>): void {
     strings(v, (x) => { if (!except?.has(x)) this.given.add(x); });
@@ -109,37 +123,43 @@ export class Same {
     const bound = this.pairs.now.get(was);
     if (bound !== undefined) return bound === now;
     const a = timeOf(was), b = timeOf(now);
-    if (a !== null && b !== null) return Math.abs(a - b) <= this.slack && was.length === now.length;
+    if (a !== null && b !== null) return Math.abs(a - b) <= this.slack() && was.length === now.length;
+    const fresh = !this.given.has(was) && !this.given.has(now);
+    if (this.made.has(was)) return fresh && this.pairs.add(was, now);
     const ka = shape(was), kb = shape(now);
-    if (ka === "jwt" && kb === "jwt") return this.jwt(was, now) && this.pairs.add(was, now);
-    if (ka && kb && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(was.length - now.length) <= (ka === "token" || kb === "token" ? 8 : 0)) {
-      return !this.given.has(was) && !this.given.has(now) && this.pairs.add(was, now);
+    if (ka === "jwt" && kb === "jwt") return this.inside(was, now) && this.pairs.add(was, now);
+    const la = unescaped(was).length, lb = unescaped(now).length;
+    if (ka && kb && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(la - lb) <= (ka === "token" || kb === "token" ? 8 : 0)) {
+      return fresh && this.pairs.add(was, now);
     }
+    // A session or a cursor kept as base64 text: compare what is in it.
+    const x = opened(was), y = opened(now);
+    if (x !== undefined && y !== undefined) return !this.compare(x, y).length && this.pairs.add(was, now);
     // Something made up inside a longer text: "/orders/3f0c…/receipt", "sid=…; Path=/".
-    const pa = parts(was), pb = parts(now);
-    if (pa.length < 2 || pa.length !== pb.length || pa.length > 4000) return false;
-    return pa.every((x, i) => x === pb[i] || (x.length > 9 && this.text(x, pb[i])));
+    const both = split(was, now);
+    return both !== null && both.every(([p, q]) => p === q || (p.length >= SHORT && this.text(p, q)));
   }
 
-  private jwt(was: string, now: string): boolean {
-    const read = (t: string): Json => { try { return JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString("utf8")) as Json; } catch { return null; } };
+  /** Two login tokens are alike when they say the same. */
+  private inside(was: string, now: string): boolean {
+    const read = (t: string): Json => t.split(".").slice(0, 2).map((x) => opened(x) ?? x);
     return !this.compare(read(was), read(now)).length;
   }
 
   /** Everything that differs, with where it is. Stops after `max`. */
-  compare(was: Json | undefined, now: Json | undefined, at = "", out: Difference[] = [], max = 200): Difference[] {
-    if (out.length >= max || was === now) return out;
+  compare(was: Json | undefined, now: Json | undefined, at = "", out: Difference[] = [], max = 200, varies?: string[]): Difference[] {
+    if (out.length >= max || was === now || varies?.includes(at)) return out;
     if (typeof was === "string" && typeof now === "string") {
       if (!this.text(was, now) && !this.embedded(was, now)) out.push({ at, was, now });
     } else if (typeof was === "number" && typeof now === "number") {
       const a = timeOf(was), b = timeOf(now);
-      if (a === null || b === null || Math.abs(a - b) > Math.max(this.slack, 1000)) out.push({ at, was, now });
+      if (a === null || b === null || Math.abs(a - b) > this.slack()) out.push({ at, was, now });
     } else if (Array.isArray(was) && Array.isArray(now)) {
       const n = Math.max(was.length, now.length);
       for (let i = 0; i < n; i++) {
         if (i >= was.length) out.push({ at: `${at}[${i}]`, was: undefined, now: now[i] });
         else if (i >= now.length) out.push({ at: `${at}[${i}]`, was: was[i], now: undefined });
-        else this.compare(was[i], now[i], `${at}[${i}]`, out, max);
+        else this.compare(was[i], now[i], `${at}[${i}]`, out, max, varies);
       }
     } else if (was && now && typeof was === "object" && typeof now === "object" && !Array.isArray(was) && !Array.isArray(now)) {
       const left = new Set(Object.keys(now));
@@ -147,7 +167,7 @@ export class Same {
         const key = left.has(k) ? k : left.has(this.pairs.now.get(k) || "\0") ? this.pairs.now.get(k)! : undefined;
         if (key === undefined) { out.push({ at: join(at, k), was: was[k], now: undefined }); continue; }
         left.delete(key);
-        this.compare(was[k], now[key], join(at, k), out, max);
+        this.compare(was[k], now[key], join(at, k), out, max, varies);
       }
       for (const k of left) out.push({ at: join(at, k), was: undefined, now: now[k] });
     } else out.push({ at, was, now });
@@ -164,13 +184,65 @@ export class Same {
 /** Every string in there that is long enough to be an id, and the words inside longer ones. */
 function strings(v: Json | undefined, each: (s: string) => void): void {
   if (typeof v === "string") {
-    if (v.length < 12) return;
+    if (v.length < SHORT) return;
     each(v);
-    if (v.length < 20000) for (const w of parts(v)) if (w.length >= 12) each(w);
-    if (/^\s*[[{]/.test(v)) { try { strings(JSON.parse(v), each); } catch { /* only looked like JSON */ } }
+    if (v.length < 20000) for (const w of parts(v)) if (w.length >= SHORT) each(w);
+    if (/^\s*[[{]/.test(v)) { try { strings(JSON.parse(v), each); } catch { /* only looked like JSON */ } } else strings(opened(v), each);
   } else if (Array.isArray(v)) for (const x of v) strings(x, each);
   else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { strings(k, each); strings(x as Json, each); }
 }
 
-const parts = (s: string): string[] => s.split(/([\s/?&=;,"'<>(){}|#]+|(?<!\d): ?|:(?!\d))/).filter((x) => x !== "");
+/** The shortest text that can be somebody's id. */
+const SHORT = 5;
+
+const DATE = /(\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT)/;
+const parts = (s: string): string[] => s.split(DATE).flatMap((x, i) => (i % 2 ? [x] : x.split(/([\s/?&=;,"'<>(){}|#]+|(?<!\d): ?|:(?!\d))/))).filter((x) => x !== "");
+const CUTS = [parts, ...[/([.:~!$*@]+)/, /([_-]+)/].map((r) => (s: string) => s.split(r).filter((x) => x !== ""))];
+
+/** Both texts cut at the same places, or null when they are not built the same way. */
+function split(was: string, now: string): Array<[string, string]> | null {
+  for (const cut of CUTS) {
+    const a = cut(was);
+    if (a.length < 2 || a.length > 4000) continue;
+    const b = cut(now);
+    if (a.length === b.length) return a.map((x, i) => [x, b[i]]);
+  }
+  return null;
+}
+
+const unescaped = (s: string): string => { if (!s.includes("%")) return s; try { return decodeURIComponent(s); } catch { return s; } };
+
+/** JSON that was packed as base64 to travel in a cookie, a token or a link. */
+function opened(s: string): Json | undefined {
+  const x = unescaped(s);
+  if (x.length < 8 || !/^(?:ey|W[1-9yz]|e[yw3])[\w+/-]*={0,2}$/.test(x)) return undefined;
+  try { const v = JSON.parse(Buffer.from(x, "base64").toString("utf8")) as Json; return v && typeof v === "object" ? v : undefined; } catch { return undefined; }
+}
+
+/**
+ * The same code gave `was` and then `now`. Which part of it did it make up? Only something that can be recognised
+ * elsewhere counts: "12" in "took 12 ms" is just different every time.
+ */
+export function madeUp(was: string, now: string, out: string[] = []): string[] {
+  if (was === now || timeOf(was) !== null) return out;
+  const x = opened(was), y = opened(now);
+  if (x !== undefined && y !== undefined) return pairUp(x, y, out);
+  for (const cut of CUTS) {
+    const a = cut(was), b = cut(now);
+    if (a.length < 2 || a.length !== b.length) continue;
+    // "ord_x7Qp" keeps its "ord". When nothing stays the same, the sign was only part of something random.
+    if (cut !== parts && !a.some((p, i) => p === b[i] && /[A-Za-z0-9]/.test(p))) continue;
+    a.forEach((p, i) => madeUp(p, b[i], out));
+    return out;
+  }
+  if (was.length >= SHORT && !/^[\d.,]+$/.test(was) && Math.abs(was.length - now.length) <= 8) out.push(was);
+  return out;
+}
+
+function pairUp(was: Json | undefined, now: Json | undefined, out: string[]): string[] {
+  if (typeof was === "string" && typeof now === "string") return madeUp(was, now, out);
+  if (was && now && typeof was === "object" && typeof now === "object") for (const k of Object.keys(was)) pairUp((was as Obj)[k], (now as Obj)[k], out);
+  return out;
+}
+
 const join = (at: string, k: string): string => (/^[A-Za-z_$][\w$-]*$/.test(k) ? (at ? `${at}.${k}` : k) : `${at}[${JSON.stringify(k)}]`);

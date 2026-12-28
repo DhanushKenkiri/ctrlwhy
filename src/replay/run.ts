@@ -3,9 +3,11 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { direct } from "./direct";
 import type { Asked } from "./find";
 import type { Answer, App, Call, Json, Obj } from "./format";
 import type { Result } from "./hook";
+import { trouble } from "./trouble";
 
 export type Note =
   | { t: "listening"; port: number }
@@ -13,9 +15,10 @@ export type Note =
   | { t: "hello"; host: string; is: string; info: Json }
   | { t: "cannot"; what: string }
   | { t: "cut"; n: number; request: string }
-  | { t: "call"; n: number; call: Call }
+  | { t: "call"; n: number; call: Call; line?: number; lost?: boolean }
   | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
   | Result
+  | { t: "died"; n: number }
   | { t: "end"; boot: { unknown: Asked[] } };
 
 /** hook.js sits next to the file that is running: dist/cli.js, dist/lib.js or the copy inside the VS Code extension. */
@@ -67,8 +70,11 @@ export function start(command: string[], cwd: string, env: Record<string, string
   const options = `${process.env.NODE_OPTIONS || ""} --require "${hook}"`.trim();
   const all = { ...process.env, ...env, NODE_OPTIONS: options };
   const win = process.platform === "win32";
+  const d = loud ? null : direct(command, cwd);
+  if (d) Object.assign(all, d.env);
   // On Windows npm, npx, tsx and the like are .cmd files, which only a shell can start.
-  const child = win && !/(?:^|[\\/])node(?:\.exe)?$/i.test(command[0])
+  const child = d ? spawn(d.script, { cwd, env: all, shell: true, stdio: ["ignore", "pipe", "pipe"], detached: !win, windowsHide: true })
+    : win && !/(?:^|[\\/])node(?:\.exe)?$/i.test(command[0])
     ? spawn(command.map(quoteWin).join(" "), { cwd, env: all, shell: true, stdio: loud ? "inherit" : ["ignore", "pipe", "pipe"], windowsHide: true })
     : spawn(command[0], command.slice(1), { cwd, env: all, stdio: loud ? "inherit" : ["ignore", "pipe", "pipe"], detached: !win && !loud, windowsHide: true });
   let text = "";
@@ -85,6 +91,8 @@ export function start(command: string[], cwd: string, env: Record<string, string
     child.once("exit", end);
   });
   const stop = async (): Promise<void> => {
+    // Workers the app started can outlive it. On Linux and Mac they share its group; on Windows the hook ends them.
+    if (done && child.pid && !win && !loud) stopTree(child.pid, true);
     if (done || !child.pid) return;
     stopTree(child.pid, !loud);
     await Promise.race([exited, new Promise((ok) => setTimeout(ok, 3000))]);
@@ -100,21 +108,38 @@ export interface Played {
   ms: number;
 }
 
+interface PlayOptions { last?: number; only?: number[]; patience?: number; each?: (r: Result) => void }
+
 /** Starts the app on nothing but the recording and sends it every recorded request, in order. */
-export async function play(cwd: string, dir: string, app: App, o: { last?: number; only?: number[]; patience?: number; each?: (r: Result) => void } = {}): Promise<Played> {
+export async function play(cwd: string, dir: string, app: App, o: PlayOptions = {}): Promise<Played> {
+  // A request that brings the whole app down is one result, not the end of all others: start again without it.
+  const fatal = new Map<number, Result>();
+  for (;;) {
+    const p = await playOnce(cwd, dir, app, o, [...fatal.keys()]);
+    if (p.died === undefined || fatal.size >= 5) { fatal.forEach((r, n) => p.results.set(n, r)); return p; }
+    const why = trouble(p.output.slice(p.output.length - 6000), fs.realpathSync(cwd));
+    const r: Result = { t: "result", n: p.died, answer: null, differs: [], seen: { calls: 0, missing: [], extra: [], changed: [], unknown: [] }, ms: 0, error: "The app stopped while it was answering.", trouble: why };
+    fatal.set(p.died, r);
+    o.each?.(r);
+  }
+}
+
+async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leave: number[]): Promise<Played & { died?: number }> {
   const began = Date.now();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ctrlwhy-"));
   const out = path.join(tmp, "notes");
   fs.writeFileSync(out, "");
+  const real = fs.realpathSync(cwd);
   const results = new Map<number, Result>();
+  const told = new Set<number>();
   let end: Extract<Note, { t: "end" }> | undefined;
-  let listening = false;
+  let listening = false, died: number | undefined;
   let latest = Date.now();
   const tail = new Tail(out, (n) => {
     latest = Date.now();
-    if (n.t === "result") { results.set(n.n, n); o.each?.(n); } else if (n.t === "end") end = n; else if (n.t === "listening") listening = true;
+    if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") died = n.n; else if (n.t === "listening") listening = true;
   }).start(15);
-  const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
+  const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
   const patience = o.patience ?? 45_000;
   let code: number | null | undefined;
   void run.exited.then((c) => { code = c; });
@@ -130,5 +155,5 @@ export async function play(cwd: string, dir: string, app: App, o: { last?: numbe
   const why = end ? undefined
     : code !== undefined ? `The app stopped by itself${code ? ` with exit code ${code}` : ""}${listening ? " while requests were being replayed" : " before it was ready"}.`
       : listening ? "The app stopped answering." : `The app did not open a port within ${Math.round(patience / 1000)} s.`;
-  return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began };
+  return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began, died: end ? undefined : died };
 }

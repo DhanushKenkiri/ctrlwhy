@@ -11,6 +11,7 @@ export interface Call {
   with?: Json;          // parameters, arguments or a request body
   answer: Json;
   takes?: string[];     // Postgres: the types of the parameters, when the app asked for them
+  varies?: string[];    // what the app never sends the same way twice, such as a duration it logs
 }
 
 export interface Answer { status: number; headers: Obj; body?: Json }
@@ -22,6 +23,7 @@ export interface Recording {
   calls: Call[];
   response: Answer;
   varies?: string[];    // what differs between two runs of the same code, found by replaying right after recording
+  made?: string[];      // short ids and codes the app makes up anew on every run
   skip?: string;        // why this one can't be replayed
   accepted?: Array<{ at: string; commit?: string; what: string; why?: string }>;
   at: string;

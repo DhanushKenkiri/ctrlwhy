@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
 import { VERSION, toPosix } from "../core/util";
 import type { App, Call, Recording } from "./format";
-import { writes } from "./find";
+import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
+import { madeUp } from "./same";
 import { play, start, Tail, type Note } from "./run";
 import { FOLDER, loadApp, loadTests, save, saveTest, type Test } from "./store";
 
@@ -40,13 +41,22 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   let ports: number[] = [];
   const cannot = new Set<string>(), cut: string[] = [];
   let assets = 0;
+  // A connection that also asks things while no request is open, and never anything for sure on behalf of one, belongs to a
+  // job in the background. What it asked during a request has nothing to do with it.
+  const lines = new Map<number, { ours?: boolean; alone?: boolean }>(), lost = new Map<Call, number>();
+  const place = (n: Extract<Note, { t: "call" }>): void => {
+    if (!n.line) return;
+    const l = lines.get(n.line) || {};
+    if (!n.lost) l.ours = true; else if (n.n) lost.set(n.call, n.line); else if (!setsUp(n.call)) l.alone = true;
+    lines.set(n.line, l);
+  };
   const each = (n: Note): void => {
     if (n.t === "listening") { if (!ports.includes(n.port)) ports.push(n.port); o.onListening?.(n.port); }
     else if (n.t === "service") services[n.host] ||= { is: n.is };
     else if (n.t === "hello") services[n.host] = { is: n.is, hello: n.info };
     else if (n.t === "cannot") cannot.add(n.what);
     else if (n.t === "cut") cut.push(n.request);
-    else if (n.t === "call") { if (n.n) calls.set(n.n, [...(calls.get(n.n) || []), n.call]); else boot.push(n.call); }
+    else if (n.t === "call") { place(n); if (n.n) calls.set(n.n, [...(calls.get(n.n) || []), n.call]); else boot.push(n.call); }
     else if (n.t === "exchange") {
       if (!o.assets && ASSET.test(n.request.split(" ")[1].split("?")[0])) { assets++; return; }
       const r: Recording = { request: n.request, headers: n.headers, body: n.body, calls: [], response: n.response, at: n.at, took: n.took, port: n.port };
@@ -58,7 +68,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   };
   const tail = new Tail(out, (n) => {
     // Calls that finish after the answer still belong to it.
-    if (n.t === "call" && n.n) { const e = list.find((x) => x.n === n.n); if (e) { e.r.calls.push(n.call); return; } }
+    if (n.t === "call" && n.n) { const e = list.find((x) => x.n === n.n); if (e) { place(n); e.r.calls.push(n.call); return; } }
     each(n);
   }).start();
 
@@ -84,6 +94,12 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   tail.stop();
   fs.rmSync(tmp, { recursive: true, force: true });
 
+  for (const { r } of list) r.calls = r.calls.filter((c) => {
+    const l = lines.get(lost.get(c) || 0);
+    if (!l || l.ours || !l.alone) return true;
+    boot.push(c);
+    return false;
+  });
   list.sort((a, b) => a.r.at.localeCompare(b.r.at) || a.n - b.n);
   const seen = new Set<string>();
   const before = list.length;
@@ -116,8 +132,9 @@ export async function record(o: RecordOptions): Promise<Recorded> {
 }
 
 /**
- * Replays the recording on the very same code. Whatever differs now differs by itself, such as "answered in 12 ms",
- * and is left out of later comparisons. A request that can't be repeated says so instead of failing later.
+ * Replays the recording on the very same code. Whatever differs now differs by itself: a short id the app makes up, or
+ * "answered in 12 ms". The first is written down as made up, the second is left out of later comparisons. A request that
+ * can't be repeated says so instead of failing later.
  */
 export async function settle(cwd: string, dir: string, app: App, tests: Test[]): Promise<{ results: Map<number, Result>; failed?: { why: string; output: string } }> {
   for (let round = 0; ; round++) {
@@ -127,18 +144,25 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[]):
     for (const t of tests) {
       const res = p.results.get(t.n);
       const r = t.r;
-      const before = JSON.stringify([r.varies, r.skip, r.calls.length]);
+      if (r.skip) continue;
+      const before = JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]);
       if (!res || !res.answer) r.skip = res?.error || (res ? "It was not answered." : p.why) || "It was not answered.";
       else if (res.seen.unknown.length) r.skip = `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`;
       else if (res.differs.some((d) => d.at === "status")) r.skip = `It answered ${res.answer.status} instead of ${r.response.status} when replayed.`;
-      else if (round < 2) {
-        if (res.differs.length) r.varies = [...new Set([...(r.varies || []), ...res.differs.map((d) => d.at)])];
-        // A connection that was opened during this request sets itself up in its calls. It won't happen every time.
-        for (const m of res.seen.missing) { const i = r.calls.findIndex((c) => c.ask === m.ask && JSON.stringify(c.with) === JSON.stringify(m.with)); if (i >= 0) r.calls.splice(i, 1); }
-      } else if (res.differs.length || res.seen.changed.length) r.skip = `It is different every time: ${res.differs[0]?.at || oneLine(res.seen.changed[0].now.ask)}`;
-      if (JSON.stringify([r.varies, r.skip, r.calls.length]) !== before) { saveTest(dir, t); again = true; }
+      else if (res.differs.length || res.seen.changed.length || (round < 3 && res.seen.missing.length)) {
+        const made = new Set(r.made);
+        if (round === 0) for (const d of [...res.differs, ...res.seen.changed.flatMap((c) => c.differs)]) if (typeof d.was === "string" && typeof d.now === "string") for (const m of madeUp(d.was, d.now)) made.add(m);
+        if (made.size > (r.made?.length || 0)) r.made = [...made];
+        else if (round < 3) {
+          if (res.differs.length) r.varies = [...new Set([...(r.varies || []), ...res.differs.map((d) => d.at)])];
+          for (const c of res.seen.changed) { const call = r.calls[c.at!]; call.varies = [...new Set([...(call.varies || []), ...c.differs.map((d) => d.at)])]; }
+          // A connection that was opened during this request sets itself up in its calls. It won't happen every time.
+          for (const m of res.seen.missing) { const i = r.calls.findIndex((c) => c.ask === m.ask && JSON.stringify(c.with) === JSON.stringify(m.with)); if (i >= 0) r.calls.splice(i, 1); }
+        } else r.skip = `It is different every time: ${res.differs[0]?.at || oneLine(res.seen.changed[0].now.ask)}`;
+      }
+      if (JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]) !== before) { saveTest(dir, t); again = true; }
     }
-    if (!again || round >= 2) return { results: p.results };
+    if (!again || round >= 3) return { results: p.results };
   }
 }
 

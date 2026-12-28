@@ -48,7 +48,7 @@ export class Workshop {
 
   /** What the app needs and git doesn't have: node_modules, .env and other small ignored files. */
   private async bringAlong(): Promise<void> {
-    const ignored = (await git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], this.root)).split("\0").filter(Boolean);
+    const ignored = (await git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], this.root)).split("\0").filter(Boolean).map((f) => f.replace(/\/$/, ""));
     const loose = (await git(["ls-files", "-z", "--others", "--exclude-standard", "--", ":(glob)**/.env*"], this.root)).split("\0").filter(Boolean);
     let room = 50 * 1024 * 1024;
     for (const f of [...ignored, ...loose]) {

@@ -1,8 +1,9 @@
 // `ctrlwhy test`: does the app still answer the way it did?
-import type { App } from "./format";
+import type { App, Json } from "./format";
 import { writes, type Asked, type Seen } from "./find";
 import type { Result } from "./hook";
 import type { Test } from "./store";
+import type { Trouble } from "./trouble";
 
 /** same: nothing changed. reads: the same answer, found another way. changed: another answer, or something else is written.
  *  asks: the app asks for something the recording has no answer to, so the outcome can't be judged. */
@@ -12,7 +13,7 @@ export function verdict(res: Result | undefined, t: Test): Verdict {
   if (t.r.skip) return "skipped";
   if (!res) return "changed";
   const s = res.seen;
-  if (s.unknown.length) return "asks";
+  if (s.unknown.length || (s.beside?.length && !res.trouble && (!res.answer || res.differs.length))) return "asks";
   if (!res.answer || res.differs.length) return "changed";
   if ([...s.missing, ...s.extra, ...s.changed.map((c) => c.now)].some(writes)) return "changed";
   return s.missing.length || s.extra.length || s.changed.length ? "reads" : "same";
@@ -40,10 +41,24 @@ export const asked = (a: Asked): string => {
   return `${a.to === "http" ? "" : a.to + ": "}${flat(a.ask + w, 130)}`;
 };
 
-/** The differences as short lines: what was, what is now. */
+const brief = (v: Json | undefined): string => { const x = v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v); return flat(x, 100); };
+
+export function troubleLines(t: Trouble | undefined): string[] {
+  return t ? [t.message, ...(t.file ? [`  at ${t.in ? `${t.in}  ` : ""}${t.file}:${t.line}`] : [])] : [];
+}
+
+/** The differences as short lines: what was, what is now. `was`: what was recorded. */
 export function explain(res: Result, max = 6): string[] {
   const out: string[] = [];
-  if (res.error) out.push(res.error === "socket hang up" ? "The app closed the connection without an answer." : res.error);
+  if (res.error) return [res.error === "socket hang up" ? "The app closed the connection without an answer." : res.error, ...troubleLines(res.trouble), ...calls({ ...res.seen, missing: [], extra: [] }, max)];
+  const status = res.differs.find((d) => d.at === "status");
+  if (status) {
+    // Another status is another answer altogether. Listing every field that is gone would only hide it.
+    out.push(`${show(status.was)}  →  ${show(status.now)}   ${brief(res.answer?.body)}`.trimEnd(), ...troubleLines(res.trouble));
+    const s = res.seen;
+    out.push(...calls(res.trouble ? { ...s, missing: [], extra: [], changed: [], beside: undefined } : s, max));
+    return out;
+  }
   const more = (n: number, what: string): void => { if (n > 0) out.push(`… and ${n} more ${what}`); };
   for (const d of res.differs.slice(0, max)) out.push(`${d.at === "body" ? "the answer" : d.at.replace(/^body\.?/, "")}   ${show(d.was)}  →  ${show(d.now)}`);
   more(res.differs.length - max, "differences");
@@ -53,7 +68,7 @@ export function explain(res: Result, max = 6): string[] {
 
 export function calls(s: Seen, max = 4): string[] {
   const out: string[] = [];
-  for (const a of s.unknown.slice(0, max)) out.push(`not recorded   ${asked(a)}`);
+  for (const a of [...s.unknown, ...(s.beside || [])].slice(0, max)) out.push(`not recorded   ${asked(a)}`);
   for (const c of s.changed.slice(0, max)) {
     const d = c.differs.length === 1 && c.differs[0].at !== "ask" ? `   ${show(c.differs[0].was)}  →  ${show(c.differs[0].now)}` : "";
     out.push(d ? `${writes(c.now) ? "saves" : "asks"}   ${c.now.to}: ${flat(c.now.ask, 60)}${d}` : `was   ${asked(c.was)}`, ...(d ? [] : [`now   ${asked(c.now)}`]));
