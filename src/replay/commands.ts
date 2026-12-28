@@ -81,7 +81,7 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
     if (res.needs[0].name === FILE) line(`${c.coral("!")} The app doesn't work without the file .env itself. ${c.dim(writeIt)}`);
     else line(`${c.coral("!")} Without your .env they need the real value of ${list(res.needs.map((x) => x.name))}. ${c.dim(howTo(res.needs.map((x) => x.name)))}`);
     if (res.needs[0].name !== FILE) for (const x of res.needs.slice(0, 5)) line(c.dim(`    ${x.name}: ${x.tests.length ? `${x.tests.slice(0, 3).map((t) => t.r.request).join(", ")}${x.tests.length > 3 ? ` and ${x.tests.length - 3} more` : ""}` : "the app doesn't start with another one"}`));
-  } else if (res.needs && res.app.env) line(c.dim("  They also replay without your .env, as in CI. Its secrets are not in the recording."));
+  } else if (res.needs) line(c.dim("  They also replay without your .env, as in CI. Its secrets are not in the recording."));
   line(c.dim(`\nNext: change something, then run `) + "ctrlwhy test");
   return 0;
 }
@@ -141,6 +141,13 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   const no = lacking(p.cwd, p.app);
   if (no.length) {
     if (quiet) line(JSON.stringify({ ok: false, error: missing(no), needs: no }, null, 2)); else line(`${c.coral("✗")} ${missing(no)}`);
+    return 2;
+  }
+  // A green tick for nothing would be the worst answer of all.
+  if (chosen.every((t) => t.r.skip)) {
+    const why = `${chosen.length > 1 ? `None of the ${chosen.length} requests` : chosen[0].r.request} can be replayed, so nothing was tested.`.replace(/^(\S+ \S+) can be/, "$1 can't be");
+    if (quiet) line(JSON.stringify({ ok: false, error: why, requests: chosen.map((t) => ({ n: t.n, request: t.r.request, skip: t.r.skip })) }, null, 2));
+    else line(`${c.coral("✗")} ${why}\n${chosen.slice(0, 5).map((t) => `    ${t.r.request}   ${c.dim(t.r.skip!)}`).join("\n")}\n${c.dim("Record them again: ")}ctrlwhy record ${p.app.command.join(" ")}`);
     return 2;
   }
   const played = await replay(p, flags, chosen, c);

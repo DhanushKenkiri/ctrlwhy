@@ -146,13 +146,13 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   const checked = await settle(o.cwd, dir, app, tests, maybe);
   if (checked.failed) return { ...base, tests, results: checked.results, failed: checked.failed };
   const real = settingsOf(o.cwd, app, names, mode || "development");
-  if (mode && process.env.NODE_ENV) real.NODE_ENV = process.env.NODE_ENV;
-  let needs: Need[] = [];
+  let needs: Need[] | undefined;
+  if (process.env.NODE_ENV) app.env = { ...app.env, NODE_ENV: process.env.NODE_ENV };
   if (Object.keys(real).length) {
     o.onAway?.();
     needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), JSON.stringify([app.services, boot, tests.map((t) => t.r)]));
-    saveApp(dir, app);
   }
+  if (app.env) saveApp(dir, app);
   return { ...base, tests, results: checked.results, needs };
 }
 

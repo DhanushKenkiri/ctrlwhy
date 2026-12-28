@@ -340,6 +340,19 @@ describe("the demo: from a changed answer to the reason", () => {
     git(dir, "checkout", "-q", "server.js");
   });
 
+  it("doesn't call it a success when there was nothing to test", () => {
+    const dir = tempDir("skipped");
+    fs.mkdirSync(path.join(dir, ".ctrlwhy", "requests"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".ctrlwhy", "app.json"), JSON.stringify({ version: 1, command: ["node", "app.js"], cwd: ".", node: "v22.0.0", tz: "UTC", at: "2026-12-28T10:00:00.000Z", ports: [3000], services: {} }));
+    for (const n of [1, 2]) fs.writeFileSync(path.join(dir, ".ctrlwhy", "requests", `00${n}-GET-a.json`), JSON.stringify({ request: "GET /a", headers: {}, calls: [], response: { status: 200, headers: {} }, skip: "It was not answered.", at: "2026-12-28T10:00:00.000Z", took: 1 }));
+    const all = run(dir, ["test"]), one = run(dir, ["test", "1"]);
+    assert.equal(all.code, 2, all.out);
+    assert.match(all.out, /✗ None of the 2 requests can be replayed, so nothing was tested\.\n\s+GET \/a\s+It was not answered/);
+    assert.match(one.out, /✗ GET \/a can't be replayed/);
+    assert.equal(JSON.parse(run(dir, ["test", "--json"]).text).ok, false);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
   it("has nothing to say without a recording", () => {
     const r = run(work, ["test"]);
     assert.equal(r.code, 1);
