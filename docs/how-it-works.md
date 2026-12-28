@@ -22,6 +22,13 @@ Right after recording, everything is replayed on the same code, again if somethi
   something took (`"took": 12`), because two runs can agree on that by luck,
 - a request that doesn't repeat is marked, with the reason, so it never fails later for no reason.
 
+Then it is replayed once more as if there was no `.env`, because a fresh checkout doesn't have one either. The settings that came from
+it are in `app.json`. Numbers, switches and addresses that are in the recording anyway are kept. Everything else gets a stand-in of the same
+shape: `sk_live_51Hf…` becomes `sk_test_Rs80…`, and `postgres://ann:pass@db/shop` becomes `postgres://stand:in@db/shop`. That works because no
+database checks the password, and a token your app signs during the test is read by the same test. When a request does need the
+real value, such as a token that was signed before you recorded, `record` finds out which setting that is, and `test` asks for it.
+Where a `.env` is there, or a variable is set, that is what counts. Variables that you only set in your shell are not in the recording.
+
 ## Replaying
 
 `ctrlwhy test` starts your app the same way. Now nothing it opens goes anywhere: the same file answers in the database's own

@@ -7,6 +7,7 @@ import { direct } from "./direct";
 import type { Asked } from "./find";
 import type { Answer, App, Call, Json, Obj } from "./format";
 import type { Result } from "./hook";
+import { fill, startable, withoutLost } from "./settings";
 import { trouble } from "./trouble";
 
 export type Note =
@@ -15,6 +16,7 @@ export type Note =
   | { t: "hello"; host: string; is: string; info: Json }
   | { t: "refused"; host: string; code: string }
   | { t: "cannot"; what: string }
+  | { t: "env"; names: string[]; mode?: string }
   | { t: "cut"; n: number; request: string }
   | { t: "call"; n: number; call: Call; line?: number; lost?: boolean; or?: number }
   | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
@@ -72,7 +74,10 @@ export function start(command: string[], cwd: string, env: Record<string, string
   const options = `${process.env.NODE_OPTIONS || ""} --require "${hook}"`.trim();
   const all = { ...process.env, ...env, NODE_OPTIONS: options };
   const win = process.platform === "win32";
+  const hidden = JSON.parse(env.CTRLWHY_HIDE || "[]") as string[], replay = env.CTRLWHY_HOOK === "replay";
+  if (replay) command = startable(command, cwd, hidden);
   const d = loud ? null : direct(command, cwd);
+  if (d && replay) d.script = withoutLost(d.script, cwd, hidden);
   if (d) Object.assign(all, d.env);
   // On Windows npm, npx, tsx and the like are .cmd files, which only a shell can start.
   const child = d ? spawn(d.script, { cwd, env: all, shell: true, stdio: ["ignore", "pipe", "pipe"], detached: !win, windowsHide: true })
@@ -110,7 +115,7 @@ export interface Played {
   ms: number;
 }
 
-interface PlayOptions { last?: number; only?: number[]; patience?: number; each?: (r: Result) => void }
+interface PlayOptions { env?: Record<string, string | undefined>; hide?: string[]; last?: number; only?: number[]; patience?: number; each?: (r: Result) => void }
 
 /** Starts the app on nothing but the recording and sends it every recorded request, in order. */
 export async function play(cwd: string, dir: string, app: App, o: PlayOptions = {}): Promise<Played> {
@@ -143,7 +148,7 @@ async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leav
     latest = Date.now();
     if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") { died = n.n; asked = n.unknown || []; } else if (n.t === "shut") died = n.n; else if (n.t === "listening") listening = true;
   }).start(15);
-  const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV }, false);
+  const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV, CTRLWHY_HIDE: o.hide?.length ? JSON.stringify(o.hide) : undefined, ...fill(cwd, app), ...o.env }, false);
   const patience = o.patience ?? 45_000;
   let code: number | null | undefined;
   void run.exited.then((c) => { code = c; });

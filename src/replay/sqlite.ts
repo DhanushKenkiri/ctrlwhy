@@ -1,6 +1,7 @@
 // SQLite is a file, not a server, so there is no connection to read along on. The app calls it directly, through
 // better-sqlite3 or through Node's own node:sqlite. Both hand out statements with run, get, all and iterate.
 // The sqlite3 package, which answers with callbacks, is in sqlite3.ts.
+import fs from "node:fs";
 import type { Call, Json, Obj } from "./format";
 import type { Names } from "./names";
 import { listenToSqlite3, pretendSqlite3 } from "./sqlite3";
@@ -110,11 +111,18 @@ export function watchSqlite(o: Names): void {
 
 /** The native half of better-sqlite3, without a file. */
 function better(find: NonNullable<Names["find"]>): Any {
-  let SqliteError: ErrorClass = Error as never;
+  let SqliteError: ErrorClass = Error as never, ready = false;
+  // Its JavaScript half looks whether the folder of the file is there, right after it asked for isInitialized. Nothing is
+  // going to be written, and a fresh checkout doesn't have a folder that git ignores, so that one question gets a yes.
+  const { existsSync } = fs;
+  const seen = (): void => { fs.existsSync = existsSync; };
   return {
+    get isInitialized() { fs.existsSync = () => { seen(); return true; }; return ready; },
+    set isInitialized(v: boolean) { ready = v; },
     setErrorConstructor(e: ErrorClass) { SqliteError = e; },
     initialize(e: ErrorClass) { SqliteError = e; },
     Database: function (this: Any, filename: string, _g: unknown, anonymous: boolean, readonly: boolean): Any {
+      seen();
       const me: Any = { name: filename, open: true, inTransaction: false, readonly: Boolean(readonly), memory: Boolean(anonymous) };
       const error = (): ErrorClass => SqliteError;
       me.prepare = (sql: string, db: unknown, pragma: boolean) => answerFor(pragma && !/^\s*pragma/i.test(sql) ? `PRAGMA ${sql}` : sql, find, { error, database: db, after: () => { me.inTransaction = opens(sql, me.inTransaction as boolean); } });

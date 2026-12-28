@@ -13,7 +13,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3", "settings"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -412,6 +412,86 @@ const server = http.createServer(async (req, res) => {
     const down = await start("test", "--no-find");
     assert.match(down.out, /✗ GET \/x\n\s+not recorded\s+postgres: SELECT max\(n\) FROM t/, down.out);
     assert.match(down.out, /5 requests: 4 the same, 1 not recorded/, down.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
+describe("settings from .env", () => {
+  it("are read the way dotenv reads them", () => {
+    assert.deepEqual(R.parseEnv(`A=1\nexport B="two # not a comment" # c\nC=three # c\nD='x\${A}'\nE="\${A}/$B"\nF="l1\nl2"\n#G=1\nH=a#b\r\nI=\n  J = spaced \nK="a\\"b"`),
+      { A: "1", B: "two # not a comment", C: "three", D: "x${A}", E: "1/$B", F: "l1\nl2", H: "a#b", I: "", J: "spaced", K: 'a"b' });
+  });
+
+  it("keep what is harmless, and no secret, whatever it looks like", () => {
+    const said = JSON.stringify([{ "db.internal:5432": { is: "postgres" } }, "postgres", "https://notes.local/abc", "hello shop"]);
+    for (const [k, v] of Object.entries({ PORT: "3000", LOG_LEVEL: "info", TOKEN_EXPIRES: "15m", PASSWORD_MIN_LENGTH: "8", BCRYPT_HASH_ROUNDS: "10", DB_HOST: "db.internal", DB_USER: "shop", DB_FILE: "data/app.db", BASE_URL: "https://notes.local", COOKIE_DOMAIN: "notes.local", NEXT_PUBLIC_KEY: "pk_abc", EMPTY: "" })) assert.equal(R.standIn(k, v, said), v, k);
+    const secrets = { ADMIN_PASSWORD: "12345", DB_PASSWORD: "postgres", PGPASSWORD: "shop", ACCOUNT_KEY: "998877", USER_PIN: "4321", STRIPE: "sk_live_51HfKJSDF83hf", REDIS_URL: "redis://:hunter2@localhost:6379/0", MONGO: "mongodb://ann:hunter2@a.corp:1,b.corp:2/db", DATABASE_URL: "postgres://ann:p%40ss@db.internal:5432/shop?sslmode=require&password=hunter2", SLACK_WEBHOOK: "https://hooks.slack.com/services/T0ABC/B0DEF/abcDEFghiJKLmnoPQRstuVWx", MSSQL: "Server=db;User=sa;Password=hunter2;", COMPANY: "Not announced yet", OWNER: "me@corp.example", AES: "0123456789abcdef0123456789abcdef" };
+    for (const [k, v] of Object.entries(secrets)) {
+      const s = R.standIn(k, v, said);
+      assert.notEqual(s, v, k);
+      assert.doesNotMatch(s, /hunter2|p%40ss|51HfK|abcDEF|T0ABC\/B0DEF\/abc|corp/, k);
+    }
+    assert.equal(R.standIn("DATABASE_URL", secrets.DATABASE_URL, said), "postgres://stand:in@db.internal:5432/shop?sslmode=require");
+    // Some keys must have a certain length or form, or the app doesn't start.
+    assert.match(R.standIn("AES", secrets.AES, said), /^[0-9a-f]{32}$/);
+    assert.equal(R.standIn("KEY", "this is exactly 32 characters ok", said).length, 32);
+    assert.equal(R.standIn("KEY", "-----BEGIN RSA PRIVATE KEY-----\nabc", said), undefined);
+  });
+
+  it("make a recording work without the file, and say which secret is needed as it is", async () => {
+    const dir = tempDir("settings"), { spawn } = await import("node:child_process");
+    fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), { createHmac } = require("node:crypto"), fs = require("node:fs");
+if (process.argv[2]) for (const l of (process.argv[2] === "must" || fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "").split("\\n")) { const [k, v] = l.split("="); if (k && !(k in process.env)) process.env[k] = v; }
+for (const k of ["SECRET", "SITE"]) if (!process.env[k]) { console.error("Missing " + k); process.exit(1); }
+http.createServer((req, res) => {
+  const t = createHmac("sha256", process.env.SECRET).update("ann").digest("hex");
+  res.setHeader("content-type", "application/json");
+  if (req.url === "/me" && req.headers.authorization !== t) { res.statusCode = 401; return res.end("{}"); }
+  res.end(JSON.stringify(req.url === "/login" ? { token: t } : { site: process.env.SITE, name: "Ann" }));
+}).listen(process.env.APP_PORT);
+`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `const at = "http://127.0.0.1:" + process.env.PORT, h = {};
+await (await fetch(at)).text(); h.authorization = process.env.OLD || (await (await fetch(at + "/login")).json()).token;
+await (await fetch(at + "/me", { headers: h })).text();
+`);
+    const file = path.join(dir, ".env"), secret = "correct-horse-battery";
+    const start = (args, env = {}) => new Promise((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, NO_COLOR: "1", CTRLWHY_GITHUB: "off", APP_PORT: "0", ...env } });
+      let out = "";
+      p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { out += d; });
+      p.on("close", (code) => ok({ code, out }));
+    });
+    // It reads the file itself, or Node does.
+    for (const how of [["node", "--env-file=.env", "app.js"], ["node", "--env-file", ".env", "app.js"]]) {
+      fs.writeFileSync(file, `SECRET=${secret}\nSITE=Corner Notes\nUNUSED=x y\n`);
+      const r = await start(["record", "--with", "node traffic.mjs", ...how]);
+      assert.match(r.out, /They also replay without your \.env/, r.out);
+      const app = fs.readFileSync(path.join(dir, ".ctrlwhy", "app.json"), "utf8");
+      assert.equal(JSON.parse(app).env.SITE, "Corner Notes");
+      assert.doesNotMatch(app, new RegExp(secret));
+      fs.rmSync(file);
+      const t = await start(["test"]);
+      assert.equal(t.code, 0, t.out);
+      assert.match(t.out, /3 requests: 3 the same/);
+    }
+    // A token from before the recording was signed with the real one.
+    const { createHmac } = await import("node:crypto");
+    fs.writeFileSync(file, `SECRET=${secret}\nSITE=Corner Notes\n`);
+    const r = await start(["record", "--with", "node traffic.mjs", "node", "app.js", "own"], { OLD: createHmac("sha256", secret).update("ann").digest("hex") });
+    assert.match(r.out, /need the real value of SECRET\. In CI, add it as a secret: env: \{ SECRET: "\$\{\{ secrets\.SECRET \}\}" \}\n\s+SECRET: GET \/me\n/, r.out);
+    assert.equal((await start(["test"])).code, 0);
+    fs.writeFileSync(file, "");
+    const t = await start(["test"]);
+    assert.equal(t.code, 2, t.out);
+    assert.match(t.out, /SECRET is not set here/);
+    assert.equal((await start(["test"], { SECRET: secret })).code, 0);
+    fs.writeFileSync(file, `SECRET=${secret}\nSITE=Corner Notes\n`);
+    const must = await start(["record", "--with", "node traffic.mjs", "node", "app.js", "must"]);
+    assert.match(must.out, /The app doesn't work without the file \.env itself/, must.out);
+    fs.rmSync(file);
+    const none = await start(["test"]);
+    assert.equal(none.code, 2, none.out);
+    assert.match(none.out, /There is no \.env here/);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 });

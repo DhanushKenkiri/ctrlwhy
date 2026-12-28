@@ -11,6 +11,7 @@
 - `ctrlwhy accept --why "…"` keeps new answers that were meant, with the reason.
 - `ctrlwhy blame "POST /orders"` prints the answer with the commit, author and age next to every field.
 - `ctrlwhy why "POST /orders" total` says which line made it that, and why it was something else before.
+- It works in CI without a database, and without your `.env`: secrets are replaced by stand-ins, and `record` checks that this is enough.
 - `ctrlwhy demo` shows it on a small shop, with nothing to set up.
 - In VS Code, **Ctrl+Why: Replay recorded requests** marks the line that changed an answer.
 - PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, Prisma, TypeORM, Sequelize, Drizzle, Knex and HTTP services. Node 18 and later, on Windows, Mac and Linux.

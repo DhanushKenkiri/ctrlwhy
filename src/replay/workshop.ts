@@ -8,6 +8,7 @@ import { git } from "../core/git";
 import { direct } from "./direct";
 import type { App } from "./format";
 import { play, stopTree, type Played } from "./run";
+import { fill } from "./settings";
 
 const OUTPUT = /^(?:node_modules|dist|build|out|lib-cov|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.cache|\.parcel-cache|\.vite|\.git|\.venv|venv|__pycache__|logs?|tmp|temp|uploads?|\.idea|\.vscode|\.ctrlwhy)$/i;
 // Leave these out and a build would think it has nothing to do, or a log would grow in two places.
@@ -128,7 +129,7 @@ export class Workshop {
   async run(only?: number[], last?: number): Promise<Played> {
     this.runs++;
     if (this.app.build) {
-      const b = await build(this.app.build, this.cwd);
+      const b = await build(this.app.build, this.cwd, this.app);
       if (b.code) return { results: new Map(), ok: false, why: `The build failed (${this.app.build}).`, output: b.output, ms: 0 };
     }
     return play(this.cwd, this.dir, this.app, { only, last, patience: 30_000 });
@@ -160,9 +161,9 @@ function weigh(p: string, max: number): number {
   return n;
 }
 
-export function build(command: string, cwd: string): Promise<{ code: number; output: string }> {
+export function build(command: string, cwd: string, app?: App): Promise<{ code: number; output: string }> {
   return new Promise((ok) => {
-    const p = spawn(command, { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    const p = spawn(command, { cwd, env: { ...process.env, ...(app ? fill(cwd, app) : {}) }, shell: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     let output = "";
     const keep = (b: Buffer): void => { output = (output + b.toString("utf8")).slice(-8000); };
     p.stdout.on("data", keep); p.stderr.on("data", keep);

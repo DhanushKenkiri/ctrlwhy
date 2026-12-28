@@ -42,6 +42,8 @@ export interface App {
   at: string;
   ports: number[];
   services: { [host: string]: { is: string; hello?: Json } };
+  env?: { [name: string]: string };   // what came from .env, with a stand-in for every secret
+  needs?: string[];                   // settings of which the real value is needed
   version: 1;
 }
 

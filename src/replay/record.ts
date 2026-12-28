@@ -10,8 +10,10 @@ import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { durations, faceless, madeUp } from "./same";
 import { play, start, Tail, type Note } from "./run";
+import { envFiles, FILE, settingsOf, standIn } from "./settings";
+import { verdict } from "./test";
 import { build } from "./workshop";
-import { FOLDER, loadApp, loadTests, save, saveTest, type Test } from "./store";
+import { FOLDER, loadApp, loadTests, save, saveApp, saveTest, type Test } from "./store";
 
 export interface RecordOptions {
   cwd: string;
@@ -23,9 +25,12 @@ export interface RecordOptions {
   onListening?: (port: number) => void;
   onRequest?: (r: Recording) => void;
   onChecking?: (n: number) => void;
+  onAway?: () => void;            // now without the .env
 }
 
-export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; failed?: { why: string; output: string } }
+export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; needs?: Need[]; failed?: { why: string; output: string } }
+/** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. */
+export interface Need { name: string; tests: Test[] }
 
 const ASSET = /\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp4|webm|wasm)$/i;
 
@@ -42,7 +47,8 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   let services: App["services"] = {};
   let ports: number[] = [];
   const cannot = new Set<string>(), cut: string[] = [];
-  let assets = 0;
+  let assets = 0, mode: string | undefined;
+  const names = new Set<string>();
   // A connection that also asks things while no request is open, and never anything for sure on behalf of one, belongs to a
   // job in the background. What it asked during a request has nothing to do with it.
   const lines = new Map<number, { ours?: boolean; alone?: boolean }>(), lost = new Map<Call, number>();
@@ -60,6 +66,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     else if (n.t === "service") { if (!services[n.host] || services[n.host].is === "nobody") services[n.host] = { is: n.is }; }
     else if (n.t === "hello") services[n.host] = { is: n.is, hello: n.info };
     else if (n.t === "cannot") cannot.add(n.what);
+    else if (n.t === "env") { n.names.forEach((k) => names.add(k)); mode ||= n.mode; }
     else if (n.t === "cut") cut.push(n.request);
     else if (n.t === "call") { place(n); if (n.n) calls.set(n.n, [...(calls.get(n.n) || []), n.call]); else boot.push(n.call); }
     else if (n.t === "exchange") {
@@ -127,6 +134,8 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     const old = loadApp(dir);
     from = Math.max(0, ...loadTests(dir).map((t) => t.n)) + 1;
     app.services = { ...old.services, ...services };
+    app.env = old.env;
+    app.needs = old.needs;
     boot = [...JSON.parse(fs.readFileSync(path.join(dir, "boot.json"), "utf8")) as Call[], ...boot];
   }
   const tests = save(dir, app, once(boot), kept, from);
@@ -135,7 +144,48 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   const maybe = new Map<Call, Recording>();
   for (const [c, n] of or) { const r = list.find((x) => x.n === n)?.r; if (r) maybe.set(c, r); }
   const checked = await settle(o.cwd, dir, app, tests, maybe);
-  return { ...base, tests, results: checked.results, failed: checked.failed };
+  if (checked.failed) return { ...base, tests, results: checked.results, failed: checked.failed };
+  const real = settingsOf(o.cwd, app, names, mode || "development");
+  if (mode && process.env.NODE_ENV) real.NODE_ENV = process.env.NODE_ENV;
+  let needs: Need[] = [];
+  if (Object.keys(real).length) {
+    o.onAway?.();
+    needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), JSON.stringify([app.services, boot, tests.map((t) => t.r)]));
+    saveApp(dir, app);
+  }
+  return { ...base, tests, results: checked.results, needs };
+}
+
+/** Keeps the settings from .env, with stand-ins for the secrets, and finds out by running it which of them won't do. */
+async function away(cwd: string, dir: string, app: App, tests: Test[], results: Map<number, Result>, real: Record<string, string>, hide: string[], said: string): Promise<Need[]> {
+  const kept = new Map(Object.entries(real).map(([k, v]) => [k, standIn(k, v, said)]));
+  const fine = (t: Test, r: Map<number, Result>): boolean => ["same", "reads"].includes(verdict(r.get(t.n), t));
+  const good = tests.filter((t) => fine(t, results));
+  let runs = 0;
+  const wrong = async (names: string[]): Promise<Test[] | null> => {
+    runs++;
+    const p = await play(cwd, dir, app, { hide, env: Object.fromEntries([...kept].map(([k, v]) => [k, names.includes(k) ? v : real[k]])) });
+    const bad = good.filter((t) => !fine(t, p.results));
+    return !p.ok && !p.results.size ? [] : bad.length ? bad : null;
+  };
+  // Without the file, but with everything that was in it: an app that can't do without the file itself needs just that.
+  const itself = async (): Promise<Test[] | null> => (await wrong([])) && wrong([]);
+  // All at once, and only if that goes wrong in halves, down to the ones that matter.
+  const search = async (names: string[]): Promise<Need[]> => {
+    const bad = await wrong(names);
+    if (!bad) return [];
+    if (runs === 1) { const without = await itself(); if (without) return [{ name: FILE, tests: without }]; }
+    if (names.length === 1) { const again = await wrong(names); return again ? [{ name: names[0], tests: again }] : []; }
+    if (runs > 16) return names.filter((k) => kept.get(k) !== real[k]).map((name) => ({ name, tests: bad }));
+    const half = names.length >> 1;
+    return [...await search(names.slice(0, half)), ...await search(names.slice(half))];
+  };
+  // Those that are not as they were come first, so that they end up in the same half.
+  const found = await search([...kept.keys()].sort((a, b) => Number(kept.get(a) === real[a]) - Number(kept.get(b) === real[b])));
+  app.env = { ...app.env, ...Object.fromEntries([...kept].filter((x): x is [string, string] => x[1] !== undefined)) };
+  const needs = [...new Set([...(app.needs || []), ...found.map((x) => x.name)])];
+  app.needs = needs.length ? needs : undefined;
+  return found;
 }
 
 /**
@@ -234,6 +284,8 @@ Real requests to this app, with every answer its databases and other services ga
 
 \`npx ctrlwhy test\` sends them again and answers the app from these files. No database is started.
 When an answer changes, it names the commit and the line that changed it.
+
+\`app.json\` has the settings that came from .env. Passwords and keys in it are stand-ins.
 
 \`npx ctrlwhy accept\` keeps the new answers when the change was meant.
 `;

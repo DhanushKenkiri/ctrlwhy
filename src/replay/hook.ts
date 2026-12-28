@@ -14,6 +14,7 @@ import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
 import { notTheApp, watchNames } from "./names";
 import { watchPrisma } from "./prisma";
+import { hide } from "./settings";
 import { watchSqlite } from "./sqlite";
 import { watchKeys } from "./wire/keys";
 import type { Actor, Context, Listener, Stage, Wire } from "./wire/wire";
@@ -60,7 +61,7 @@ function serving(): void {
 // ---------------------------------------------------------------- requests coming in
 
 const RAW = Symbol("ctrlwhy");
-let count = 0;
+let count = 0, told = false;
 const active = new Set<Ctx>();
 
 /** The request that is being answered right now. A driver with a queue of its own can lose track of it, or still be at the last one. */
@@ -115,6 +116,7 @@ function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean,
     const { status, headers } = readHead(res);
     const answer: Answer = { status, headers, body: packBody(Buffer.concat(sent), String(headers["content-type"] || ""), String(headers["content-encoding"] || "")) };
     if (mode === "replay") { answered?.(answer); return; }
+    if (!told) { told = true; say({ t: "env", names: Object.keys(process.env), mode: process.env.NODE_ENV }); }
     const { connection: _c, "content-length": _l, "transfer-encoding": _t, "keep-alive": _k, ...head } = req.headers;
     say({
       t: "exchange", n: ctx.n, request: `${method} ${url}`, headers: head, body: packBody(Buffer.concat(got), String(req.headers["content-type"] || "")),
@@ -560,6 +562,7 @@ if (mode === "record" && out) {
   syncBuiltinESMExports();
 } else if (mode === "replay" && out) {
   const dir = process.env.CTRLWHY_DIR!;
+  if (process.env.CTRLWHY_HIDE) hide(JSON.parse(process.env.CTRLWHY_HIDE) as string[]);
   const load = <T>(f: string, or: T): T => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as T; } catch { return or; } };
   app = load("app.json", app);
   const last = Number(process.env.CTRLWHY_LAST || Infinity);

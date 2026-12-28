@@ -11,6 +11,7 @@ import { makeDemo } from "./demo/demo";
 import { describe, record } from "./record";
 import { annotations, blamed, foundLines, plural, results, summary, type Paint } from "./report";
 import { play, type Played } from "./run";
+import { FILE, lacking } from "./settings";
 import { findFolder, loadApp, loadTests, type Test } from "./store";
 import { tell, type Story } from "./story";
 import { count, explain, troubleLines, verdict } from "./test";
@@ -54,6 +55,7 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
     onListening: (port) => line(c.teal(`\n  Recording http://localhost:${port}`) + c.dim(flags.with ? "" : "  Use your app, then press Ctrl+C.") + "\n"),
     onRequest: mark,
     onChecking: (k) => process.stdout.write(c.dim(`\nReplaying ${plural(k, "request")} once, to be sure they repeat… `)),
+    onAway: () => process.stdout.write(c.teal("done.\n") + c.dim("Once more without your .env, as in CI… ")),
   });
   if (!res.tests.length) {
     line(c.coral(res.failed?.why || "Nothing was recorded.") + (res.failed ? "\n" + tailOf(res.failed.output, c) : c.dim(" No request reached the app while it was running.")));
@@ -75,9 +77,19 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
   if (res.app.build && !flags.build) line(c.dim(`  It runs from built files, so \`${res.app.build}\` comes before every test. Another command? record --build "…"`));
   if (res.cannot.length) line(`${c.coral("!")} ${notYet(res.cannot, c)}`);
   for (const [host, x] of Object.entries(res.app.services)) if (x.is === "nobody") line(`${c.coral("!")} Nobody answered at ${host} while recording ${c.dim(`(${x.hello}). It will be the same in every test. If that was a mistake, start it and record again.`)}`);
+  if (res.needs?.length) {
+    if (res.needs[0].name === FILE) line(`${c.coral("!")} The app doesn't work without the file .env itself. ${c.dim(writeIt)}`);
+    else line(`${c.coral("!")} Without your .env they need the real value of ${list(res.needs.map((x) => x.name))}. ${c.dim(howTo(res.needs.map((x) => x.name)))}`);
+    if (res.needs[0].name !== FILE) for (const x of res.needs.slice(0, 5)) line(c.dim(`    ${x.name}: ${x.tests.length ? `${x.tests.slice(0, 3).map((t) => t.r.request).join(", ")}${x.tests.length > 3 ? ` and ${x.tests.length - 3} more` : ""}` : "the app doesn't start with another one"}`));
+  } else if (res.needs && res.app.env) line(c.dim("  They also replay without your .env, as in CI. Its secrets are not in the recording."));
   line(c.dim(`\nNext: change something, then run `) + "ctrlwhy test");
   return 0;
 }
+
+const list = (l: string[]): string => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0]);
+const writeIt = "In CI, write it before the test, for example from a secret: echo \"$DOTENV\" > .env";
+const missing = (no: string[]): string => no.includes(FILE) ? `There is no .env here, and the app doesn't work without that file.\n${writeIt}` : `${list(no)} ${no.length > 1 ? "are" : "is"} not set here, and the recorded requests need the value ${no.length > 1 ? "they" : "it"} had in .env.\n${howTo(no)}`;
+const howTo = (names: string[]): string => `In CI, add ${names.length > 1 ? "them as secrets" : "it as a secret"}: env: { ${names.map((k) => `${k}: "\${{ secrets.${k} }}"`).join(", ")} }`;
 
 const notYet = (what: string[], c: Paint): string => (what.length ? `Not understood yet: ${what.slice(0, 4).join(", ")}. ${c.dim("Tell us: https://github.com/DhanushKenkiri/ctrlwhy/issues")}` : "");
 const rel = (p: string): string => path.relative(process.cwd(), p).replace(/\\/g, "/") || ".";
@@ -109,10 +121,11 @@ export function choose(tests: Test[], args: string[]): Test[] {
 
 /** Runs what is in the folder now. */
 async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promise<Played> {
-  const s = status();
+  const s = status(), no = lacking(p.cwd, p.app);
+  if (no.length) throw new Error(missing(no));
   if (p.app.build && !flags["no-build"]) {
     s.say(`Building (${p.app.build})…`);
-    const b = await build(p.app.build, p.cwd);
+    const b = await build(p.app.build, p.cwd, p.app);
     s.end();
     if (b.code) throw new Error(`The build failed: ${p.app.build}\n${tailOf(b.output, c)}`);
   }
@@ -125,6 +138,11 @@ async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promi
 export async function testCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
   const p = project(), chosen = choose(p.tests, args), began = Date.now();
   const quiet = Boolean(flags.json);
+  const no = lacking(p.cwd, p.app);
+  if (no.length) {
+    if (quiet) line(JSON.stringify({ ok: false, error: missing(no), needs: no }, null, 2)); else line(`${c.coral("✗")} ${missing(no)}`);
+    return 2;
+  }
   const played = await replay(p, flags, chosen, c);
   const ms = Date.now() - began;
   if (!played.ok && !played.results.size) {
