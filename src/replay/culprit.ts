@@ -18,6 +18,7 @@ export interface Cause {
   commit?: CommitMeta;            // none: the change is not committed yet
   tests: number[];
   results: Map<number, Result>;   // what those requests did right after this change
+  earlier?: Map<number, Result>;  // and right before it
   hunks: Hunk[];                  // the smallest part that makes the difference
   proven: boolean;                // with only these lines put back, the old answer returned
   parent: string;                 // the commit before it, where the old lines can still be read
@@ -112,7 +113,7 @@ export class Case {
     const sha = states[index], parent = states[index - 1], to = sha === DIRTY ? null : sha;
     await this.see(sha, n, by);
     const cause: Cause = {
-      commit: to ? (await readCommits(root, [to]))[0] : undefined, tests: [n], results: (to ? this.cache.get(to)! : this.o.now).results, hunks: [], proven: false, parent,
+      commit: to ? (await readCommits(root, [to]))[0] : undefined, tests: [n], results: (to ? this.cache.get(to)! : this.o.now).results, earlier: this.cache.get(parent)?.results, hunks: [], proven: false, parent,
       between: unsure.length ? await readCommits(root, unsure.filter((s) => s !== DIRTY)) : undefined,
     };
     if (cause.between) return { cause };

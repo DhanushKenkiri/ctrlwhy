@@ -195,6 +195,11 @@ describe("the demo: from a changed answer to the reason", () => {
     assert.match(r.text, /POST \/orders total is 54\.55[\s\S]*It was 54\.56 before[\s\S]*changed in [0-9a-f]{7} Simplify the money helpers/);
   });
 
+  it("names the old value of the field that was asked about, not of another one", () => {
+    assert.match(run(dir, ["why", "POST /orders", "currency"]).text, /server\.js:19[\s\S]*With only this line put back, there is no currency again\./);
+    assert.match(run(dir, ["why", "POST /orders", "items"]).text, /there is no items again\./);
+  });
+
   it("puts the commit next to every field of an answer", () => {
     const r = run(dir, ["blame", "POST /orders", "--json"]);
     const { status, fields } = JSON.parse(r.text);

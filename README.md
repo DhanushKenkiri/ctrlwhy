@@ -198,7 +198,7 @@ Ctrl+Why began as an answer to "why is this line here?", and still is one. For a
 ```bash
 ctrlwhy why src/db.ts:4          # the decision behind a line, in the words people wrote
 ctrlwhy check                    # does my change undo something the team decided?
-ctrlwhy connect cursor           # the same for your agent: claude, cursor, codex, windsurf, vscode
+ctrlwhy connect cursor           # the same for your coding agent
 ```
 
 [More about that](docs/history.md), and the [Node API](docs/api.md).

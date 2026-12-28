@@ -54,7 +54,18 @@ function quote(t: Told, c: Paint): string[] {
   return words ? [`  ${c.dim("“")}${clip(words, 320)}${c.dim("”")}`] : [];
 }
 
-export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Paint): string[] {
+/** What this change, and no earlier one, made different: "it is 54.56 again". `field` is what was asked about, if anything. */
+function again(x: Cause, field?: { name: string; before: unknown }): string {
+  const short = (v: unknown): boolean => show(v).length < 60;
+  if (field) return field.before === undefined ? `there is no ${field.name} again` : short(field.before) ? `it is ${show(field.before)} again` : "the old answer is back";
+  const n = x.tests[0], now = x.results.get(n)?.differs || [], old = x.earlier?.get(n)?.differs || [];
+  const d = now.find((y) => !old.some((z) => z.at === y.at && JSON.stringify(z.now) === JSON.stringify(y.now)));
+  if (!d) return now.length ? "the old answer is back" : "it does what it did before";
+  const was = old.find((z) => z.at === d.at)?.now ?? d.was;
+  return was !== undefined && short(was) ? `it is ${show(was)} again` : "the old answer is back";
+}
+
+export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Paint, field?: { name: string; before: unknown }): string[] {
   const names = x.tests.map((n) => tests.find((t) => t.n === n)!.r.request);
   const what = names.length === 1 ? names[0] : names.length === 2 ? names.join(" and ") : `${names[0]} and ${names.length - 1} more`;
   if (x.between) return [
@@ -67,11 +78,10 @@ export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Pain
   if (story?.changed) out.push(...quote(story.changed, c));
   if (x.hunks.length) out.push("", ...x.hunks.slice(0, 4).flatMap((h) => lines(h, c)), ...(x.hunks.length > 4 ? [c.dim(`  … and ${x.hunks.length - 4} more places`)] : []));
   if (x.proven) {
-    const old = x.results.get(x.tests[0])?.differs[0];
     const one = x.hunks.length === 1 && x.hunks[0].was.length <= 1 && x.hunks[0].now.length <= 1;
     const [x0, x1] = x.hunks[0].words || ["", ""];
     const it = x.hunks.length === 1 && x0 && x1 ? `${c.bold(x0)} back in place of ${c.bold(x1)}` : x.hunks.length === 1 && (x0 || x1) ? (x0 ? `${c.bold(x0)} put back` : `${c.bold(x1)} taken out`) : one ? (x.hunks[0].was.length ? "this line put back" : "this line taken out") : x.hunks.length === 1 ? "this change undone" : "these changes undone";
-    out.push("", `  ${c.teal("✓")} With only ${it}, ${old && old.was !== undefined && show(old.was).length < 60 ? `it is ${show(old.was)} again` : x.results.get(x.tests[0])?.differs.length === 0 ? "it does what it did before" : "the old answer is back"}. ${c.dim("Checked by running it.")}`);
+    out.push("", `  ${c.teal("✓")} With only ${it}, ${again(x, field)}. ${c.dim("Checked by running it.")}`);
   }
   // Somebody looked at this answer before and said what for.
   const agreed = x.tests.flatMap((n) => tests.find((t) => t.n === n)!.r.accepted || []).filter((a) => a.why).pop();
@@ -100,7 +110,7 @@ export function blamed(b: Blamed, t: Test, field: string | undefined, story: Sto
   const out = [`${c.bold(it)} is ${show(b.value)}`, ""];
   if (b.cause) {
     if (b.before !== undefined && b.before !== b.value) out.push(`It was ${show(b.before)} before.`, "");
-    out.push(...cause(b.cause, story, [t], c));
+    out.push(...cause(b.cause, story, [t], c, field ? { name: field, before: b.before } : undefined));
   } else if (b.stopped) out.push(`It has been since at least ${c.teal(b.first!.sha.slice(0, 7))} ${b.first!.subject} ${c.dim(who(b.first!))}.`, c.dim(`Older commits don't start with the packages installed now: ${b.stopped.why}`));
   else out.push(`It has been since the first commit, ${c.teal(b.first!.sha.slice(0, 7))} ${b.first!.subject} ${c.dim(who(b.first!))}.`);
   out.push("", c.dim(`${plural(b.searched, "commit")} searched in ${plural(b.ran, "run")}, ${secs(b.ms)}.`));
