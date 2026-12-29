@@ -24,6 +24,8 @@ npx ctrlwhy demo
 That makes a shop in a temporary folder, with 15 commits and 5 requests that were recorded while it was talking to
 Postgres. One commit changed an answer. You don't need Postgres to find it.
 
+The same shop is on GitHub if you'd rather clone it: [ctrlwhy-example](https://github.com/DhanushKenkiri/ctrlwhy-example).
+
 ## On your app
 
 ```bash
