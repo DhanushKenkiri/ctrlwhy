@@ -215,11 +215,12 @@ ctrlwhy connect cursor           # the same for your coding agent
 The most useful thing you can send is an app where `ctrlwhy record` or `ctrlwhy test` gets it wrong. [CONTRIBUTING.md](CONTRIBUTING.md)
 has the setup.
 
-Thanks to [@llnzfr](https://github.com/llnzfr) for GitLab and Spanish, [@Rynia](https://github.com/Rynia) for Maven
+Thanks to [@llnzfr](https://github.com/llnzfr) for GitLab, Spanish and Chinese, [@Rynia](https://github.com/Rynia) for Maven
 and Gradle, [@AnkitPorwal04](https://github.com/AnkitPorwal04) for NuGet and Rust,
 [@jayantkjais](https://github.com/jayantkjais) for telling Maven packages apart,
 [@rajumuke-dev](https://github.com/rajumuke-dev) for Dart, Swift, Elixir, Gradle catalogs and central NuGet versions,
-[@2300031984](https://github.com/2300031984) for Conda and [@stefanraito](https://github.com/stefanraito) for Pipenv and French.
+[@2300031984](https://github.com/2300031984) for Conda, [@goooseby](https://github.com/goooseby) for German
+and [@stefanraito](https://github.com/stefanraito) for Pipenv, French and Python requirements.
 
 ## License
 

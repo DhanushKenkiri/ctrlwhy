@@ -91,9 +91,9 @@ a note: something an earlier decision asked of changes to this file, or a depend
 
 ## `explainedComebacks(repo, { file? })`
 
-The npm packages and Cargo crates that were removed from a package.json or Cargo.toml and later put back, newest first. Each has `file`, `name`, `here`
+The npm packages, Cargo crates and Python packages that were removed from a package.json, Cargo.toml or requirements.txt and later put back, newest first. Each has `file`, `name`, `here`
 (is it there now) and `steps`: `what` (`"removed"` or `"back"`), `sha`, `at`, `author`, `subject` and the `decision`
-behind it, if one was found. A Cargo.toml that writes its whole dependency list as one inline table is skipped.
+behind it, if one was found. A Cargo.toml that writes its whole dependency list as one inline table is skipped, and a requirements.txt is read without following `-r` lines.
 
 ```js
 import { explainedComebacks } from "ctrlwhy";

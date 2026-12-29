@@ -70,8 +70,9 @@ const CONSTRAINT_ES = /\b(?:no olvides|ten en cuenta|tener en cuenta|ten cuidado
 // Chinese cues have no \b: Chinese characters are not word characters in JavaScript, so a boundary never
 // matches next to them. They are also phrases rather than single characters that occur in unrelated words.
 const WHY_ZH = /(?:因为|由于|为了避免|以避免|以便)/;
-const REJECTED_ZH = /(?:而不是|改用|换成|替换为|放弃(?:了)?|拒绝(?:了)?|考虑过|备选方案)/;
-const CONSTRAINT_ZH = /(?:不要|请勿|切勿|禁止|必须|务必|不得|确保|注意)/;
+// 拒绝 is what code does to a request, 替换为 is a rename, and "加锁，确保一致" says what the change is for.
+const REJECTED_ZH = /(?:而不是|改用|放弃了|考虑过|备选方案)/;
+const CONSTRAINT_ZH = /(?:不要|请勿|切勿|禁止|必须|务必|不得(?![不已])|请确保|注意(?![事力]))/;
 
 // French cues use phrases rather than shared words like "cause" or "client".
 // An elided "que" can use a straight or curly apostrophe.
@@ -81,9 +82,9 @@ const CONSTRAINT_FR = /\b(?:ne pas|ne jamais|il faut|il ne faut pas|veillez à)\
 
 // "damit" can mean "with it", and "findet ... statt" just says something takes place.
 // Limit "nicht" to instructions with an infinitive, not descriptions like "nicht erreichbar".
-const WHY_DE = /\bweil\b|(?:^|,\s+)damit\s+|\bum [^.!?]{1,100} zu vermeiden\b/i;
-const REJECTED_DE = /\b(?:an)?statt\s+\S/i;
-const CONSTRAINT_DE = /\b(?:bitte )?nicht (?:[^.!?,;]{1,80} )?(?:ändern|löschen|entfernen|verwenden|aufrufen|speichern|überschreiben|umbenennen)\b/i;
+const WHY_DE = /\bweil\b|(?:^|,\s+)damit\s+(?!(?:ist|sind|war|waren|wird|werden|wurden?|kann|können|hat|haben|sollten?|geht|gehen|läuft|laufen|bleibt|bleiben|funktionier(?:t|en)|entfällt|entfallen|lässt|lassen)\b)|\bum [^.!?]{1,100} zu vermeiden\b/i;
+const REJECTED_DE = /\b(?:an)?statt\s+(?!(?:und|oder|wenn)\b)\S/i;
+const CONSTRAINT_DE = /\b(?:bitte (?:[^.!?,;]{1,60} )?)?nicht (?:[^.!?,;]{1,80} )?(?:ändern|löschen|entfernen|verwenden|aufrufen|speichern|überschreiben|umbenennen)\b/i;
 
 const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_ZH.source}|${WHY_FR.source}|${WHY_DE.source}`, "i");
 const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_ZH.source}|${REJECTED_FR.source}|${REJECTED_DE.source}`, "i");

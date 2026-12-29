@@ -97,6 +97,15 @@ describe("reading reasons from text", () => {
     assert.equal(r.constraints.length, 0);
   });
 
+  it("leaves Chinese and German sentences alone that only describe the change", () => {
+    const quotes = (line) => { const r = A.reasons([{ source: "commit", ref: "x", text: `Title of the change\n\n${line}` }]); return [...r.why, ...r.rejected, ...r.constraints]; };
+    for (const line of [
+      "我们不得不继续使用旧版本的驱动程序。", "添加了锁，确保数据一致。", "修复了请求被拒绝后没有重试的问题。", "函数名称替换为更短的写法。", "注意事项页面现在有搜索框。",
+      "Damit ist der Fehler auf dem Server behoben.", "Die Tests laufen jetzt, damit ist alles fertig.", "Die Prüfung findet statt und dauert eine Minute.", "Wir können die Datei leider nicht löschen.",
+    ]) assert.deepEqual(quotes(line), [], line);
+    for (const line of ["不要删除这个锁，否则会重复扣款。", "Damit der Server nicht abstürzt, warten wir kurz.", "Bitte den Namen nicht ändern."]) assert.equal(quotes(line).length, 1, line);
+  });
+
   it("quotes French reasons, rejected choices and instructions exactly", () => {
     const why = [
       "Nous gardons la file en mémoire parce que le disque est lent.",

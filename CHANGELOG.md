@@ -1,5 +1,14 @@
 # Changelog
 
+## Next
+
+- **Python.** `ctrlwhy packages` also lists the packages a project took out of a `requirements.txt` and later put back.
+  Thanks to [@stefanraito](https://github.com/stefanraito) (#39).
+- **Chinese.** Reasons, rejected options and instructions written in Chinese are found: "因为", "而不是", "不要" and more.
+  Thanks to [@llnzfr](https://github.com/llnzfr) (#40).
+- **German.** The same for German: "weil", "statt", "bitte nicht … ändern" and more.
+  Thanks to [@goooseby](https://github.com/goooseby) (#41).
+
 ## 0.7.0 (2026-12-29)
 
 **Record your app's real requests, and find the commit that changed an answer.**
