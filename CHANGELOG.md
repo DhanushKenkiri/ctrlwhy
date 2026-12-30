@@ -19,6 +19,9 @@
   can't be replayed, instead of passing.
 - **Settings from your shell.** What you give your app as `DATABASE_URL=… npm start`, through Docker or a secrets tool is kept
   the way `.env` is, if your code mentions it: with a stand-in for every password and key. So those apps replay in CI too.
+- A setting that names a file of your project (`DB_CA=./certs/ca.pem`) is kept as it is. If git doesn't have that file, `record`
+  says so. It used to ask for the name as a secret.
+- When the build fails, `test --json` and `--format junit` say so in the report. There was no report then.
 - A request that fails once while the app starts ("503, under pressure") is tried again before `record` gives up on it, and
   an app with several servers can be tested on other ports than the ones it was recorded on.
 

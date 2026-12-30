@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import { createRequire } from "node:module";
 import * as path from "node:path";
+import * as tls from "node:tls";
 import { after, before, describe, it } from "node:test";
 import { buildSync } from "esbuild";
 import { CLI, ROOT, tempDir } from "./fixture.mjs";
@@ -457,6 +458,21 @@ describe("the demo: from a changed answer to the reason", () => {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
+  it("says in the report that the build failed", () => {
+    const dir = tempDir("unbuilt");
+    fs.mkdirSync(path.join(dir, ".ctrlwhy", "requests"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { build: "node -e \"console.error('src/a.ts(3,1): error <TS1005>'); process.exit(1)\"" } }));
+    fs.writeFileSync(path.join(dir, ".ctrlwhy", "app.json"), JSON.stringify({ version: 1, command: ["node", "app.js"], cwd: ".", node: "v22.0.0", tz: "UTC", at: "2026-12-28T10:00:00.000Z", ports: [3000], build: "npm run build", services: {} }));
+    fs.writeFileSync(path.join(dir, ".ctrlwhy", "requests", "001-GET-a.json"), JSON.stringify({ request: "GET /a", headers: {}, calls: [], response: { status: 200, headers: {} }, at: "2026-12-28T10:00:00.000Z" }));
+    const report = run(dir, ["test", "--format", "junit"]), json = run(dir, ["test", "--json"]);
+    assert.equal(report.code, 2, report.out);
+    assert.match(report.text, /<testsuite [^>]*errors="1"[\s\S]*The build failed: npm run build[\s\S]*a\.ts\(3,1\): error &lt;TS1005&gt;/);
+    assert.equal(json.code, 2, json.out);
+    assert.equal(JSON.parse(json.text).ok, false);
+    assert.match(JSON.parse(json.text).error, /The build failed: npm run build/);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
   it("has nothing to say without a recording", () => {
     const r = run(work, ["test"]);
     assert.equal(r.code, 1);
@@ -466,11 +482,20 @@ describe("the demo: from a changed answer to the reason", () => {
 
 // ---------------------------------------------------------------- recording, next to a database that is only a stand-in
 
-/** Speaks just enough Postgres to be recorded: every question gets the rows `reply` gives for it. */
-function database(reply) {
+/** TLS with a key that both sides know, so that the tests need no certificate. */
+const KEY = "00112233445566778899aabbccddeeff";
+const PSK = { ciphers: "PSK-AES128-GCM-SHA256", minVersion: "TLSv1.2", maxVersion: "TLSv1.2" };
+
+/** Speaks just enough Postgres to be recorded: every question gets the rows `reply` gives for it. `secure`: only over TLS. */
+function database(reply, secure) {
   const int = (n) => { const b = Buffer.alloc(4); b.writeInt32BE(n); return b; }, short = (n) => { const b = Buffer.alloc(2); b.writeInt16BE(n); return b; };
   const msg = (t, ...p) => { const b = Buffer.concat(p); return Buffer.concat([Buffer.from(t), int(b.length + 4), b]); };
-  const server = net.createServer((s) => {
+  const server = net.createServer((plain) => {
+    if (!secure) { talk(plain); return; }
+    plain.on("error", () => {});
+    plain.once("data", (d) => { if (d.readInt32BE(4) !== 80877103) { plain.destroy(); return; } plain.write("S"); talk(new tls.TLSSocket(plain, { isServer: true, ...PSK, pskCallback: () => Buffer.from(KEY, "hex") })); });
+  });
+  const talk = (s) => {
     let buf = Buffer.alloc(0), open = false, sql = "", args = [];
     s.on("error", () => {});
     s.on("data", (d) => {
@@ -489,7 +514,7 @@ function database(reply) {
           msg("C", Buffer.from(`${/^\s*(\w+)/.exec(sql)[1].toUpperCase()} ${rows.length}\0`)), msg("Z", Buffer.from("I"))]));
       }
     });
-  });
+  };
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({ port: server.address().port, close: () => new Promise((done) => { server.close(done); server.closeAllConnections?.(); }) })));
 }
 
@@ -539,6 +564,50 @@ require("node:http").createServer((q, r) => { r.setHeader("content-type", "appli
   it("leaves out how long things took, and headers that count", () => {
     for (const [at, was, now] of [["body.tookMs", 12, 0], ["body.uptime", 9, 1], ["body.text", "done in 12 ms", "done in 0 ms"], ["headers.x-ratelimit-remaining", "97", "99"], ["headers.x-cache", "HIT", "MISS"]]) assert.equal(R.tellsNothing(at, was, now), true, at);
     for (const [at, was, now] of [["body.items", 3, 0], ["body.pages", 3, 0], ["body.$text", "3 messages", "0 messages"], ["body.csv", "name,price", ""], ["headers.location", "/a", "/b"], ["body.time", "today", "never at all"]]) assert.equal(R.tellsNothing(at, was, now), false, at);
+  });
+});
+
+describe("databases that only speak TLS", () => {
+  it("are recorded and answered like any other", async () => {
+    const dir = tempDir("tls");
+    const db = await database((sql, args) => [{ name: args[0] === "7" ? "Ann" : "Bob" }], true);
+    let secure = 0;
+    const cache = tls.createServer({ ...PSK, pskCallback: () => Buffer.from(KEY, "hex") }, (s) => { secure++; s.on("error", () => {}); s.on("data", () => s.write("$5\r\ntoday\r\n")); });
+    await new Promise((ok) => cache.listen(0, "127.0.0.1", ok));
+    const { port } = cache.address();
+    const client = `const tls = require("node:tls"), PSK = { ...${JSON.stringify(PSK)}, pskCallback: () => ({ psk: Buffer.from("${KEY}", "hex"), identity: "shop" }), checkServerIdentity: () => undefined };\n`;
+    const text = R.db.replace("new Promise((resolve, reject) => {", "new Promise(async (resolve, reject) => {").replace(/const socket = net\.connect\(.*\);/, "const socket = await secure();").replace(`socket.on("connect"`, `socket.on("secureConnect"`);
+    assert.match(text, /await secure[\s\S]*"secureConnect"/);
+    fs.writeFileSync(path.join(dir, "db.js"), `${client}${text}
+const secure = () => new Promise((ok, no) => {
+  const plain = net.connect(Number(process.env.PGPORT), "127.0.0.1", () => plain.write(Buffer.concat([int(8), int(80877103)])));
+  plain.on("error", no).once("data", (d) => (String(d) === "S" ? ok(tls.connect({ socket: plain, ...PSK })) : no(new Error("no TLS"))));
+});
+exports.get = (key) => new Promise((ok, no) => {
+  const s = tls.connect({ port: Number(process.env.REDIS_PORT), host: "127.0.0.1", ...PSK }, () => s.write("*2\\r\\n$3\\r\\nGET\\r\\n$" + key.length + "\\r\\n" + key + "\\r\\n"));
+  s.on("error", no).once("data", (d) => { s.end(); ok({ value: String(d).split("\\r\\n")[1], safe: s.encrypted === true }); });
+});
+`);
+    fs.writeFileSync(path.join(dir, "app.js"), `const { get, query } = require("./db");
+require("node:http").createServer(async (q, r) => { const v = await (q.url === "/day" ? get("day") : query("SELECT name FROM people WHERE id = $1", [q.url.slice(1)])).catch((e) => ({ error: e.message })); r.setHeader("content-type", "application/json"); r.end(JSON.stringify(v)); }).listen(process.env.APP_PORT);`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (const u of ["/7", "/8", "/day"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\n`);
+    // spawnSync would block the servers, which live in this process.
+    const { spawn } = await import("node:child_process");
+    const go = (...args) => new Promise((ok) => { let out = ""; const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, PGPORT: String(db.port), REDIS_PORT: String(port), APP_PORT: "0", NO_COLOR: "1", CTRLWHY_GITHUB: "off" } }); for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d; }); p.on("close", (code) => ok({ code, out })); });
+    const r = await go("record", "--with", "node traffic.mjs", "node", "app.js");
+    await db.close();
+    await new Promise((ok) => cache.close(ok));
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /✓ 3 requests in \.ctrlwhy/, r.out);
+    assert.equal(secure, 1);
+    const said = fs.readdirSync(path.join(dir, ".ctrlwhy", "requests")).sort().map((f) => JSON.parse(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", f), "utf8")));
+    assert.deepEqual(said.map((x) => x.calls.map((c) => c.to)), [["postgres"], ["postgres"], ["redis"]]);
+    assert.deepEqual(said.map((x) => x.response.json ?? x.response.body), [[{ name: "Ann" }], [{ name: "Bob" }], { value: "today", safe: true }]);
+    const t = await go("test");
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /✓ 3 requests: 3 the same/, t.out);
+    assert.equal(secure, 1);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 });
 
@@ -602,6 +671,36 @@ describe("settings from .env", () => {
     assert.match(R.standIn("AES", secrets.AES, said), /^[0-9a-f]{32}$/);
     assert.equal(R.standIn("KEY", "this is exactly 32 characters ok", said).length, 32);
     assert.equal(R.standIn("KEY", "-----BEGIN RSA PRIVATE KEY-----\nabc", said), undefined);
+  });
+
+  it("keep the name of a file that is in git, and say so when it isn't", async () => {
+    const dir = tempDir("files"), away = tempDir("elsewhere");
+    git(dir, "init", "-q", "-b", "main");
+    for (const f of ["certs/ca.pem", "certs/own.key", "api/app.js"]) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), "x"); }
+    fs.writeFileSync(path.join(dir, ".gitignore"), "*.key\n");
+    fs.writeFileSync(path.join(away, "root.crt"), "x");
+    const cwd = path.join(dir, "api"), real = { DB_CA: "../certs/ca.pem", CA_CERT: path.join(dir, "certs", "ca.pem"), TLS_KEY: "../certs/own.key", ROOT_CERT: path.join(away, "root.crt"), UPLOADS: "/home/ann/shop/uploads", OUT: "./out/pages", BASE: "/", DB_PASSWORD: "./hunter2" };
+    const { kept, files } = await R.standIns(cwd, dir, real, "");
+    assert.deepEqual(Object.fromEntries(kept), { DB_CA: "../certs/ca.pem", CA_CERT: "./../certs/ca.pem", TLS_KEY: "stand-in/file.key", ROOT_CERT: "stand-in/file.crt", UPLOADS: "/tmp/stand-in-for-UPLOADS", OUT: "./out/pages", BASE: "/", DB_PASSWORD: kept.get("DB_PASSWORD") });
+    assert.doesNotMatch(kept.get("DB_PASSWORD"), /hunter2/);
+    assert.deepEqual([...files], [["TLS_KEY", real.TLS_KEY], ["ROOT_CERT", real.ROOT_CERT]]);
+    assert.deepEqual(R.filesAmong(["DB_CA", "TLS_KEY", "GONE"], { env: Object.fromEntries(kept) }), ["TLS_KEY"]);
+    // In a whole run: the certificate of the project is no question, the one from elsewhere is.
+    fs.writeFileSync(path.join(cwd, "app.js"), `const fs = require("node:fs"), ca = fs.readFileSync(process.env.DB_CA, "utf8"), root = process.env.ROOT_CERT && fs.readFileSync(process.env.ROOT_CERT, "utf8"); require("node:http").createServer((q, r) => r.end(ca + (root || ""))).listen(process.env.APP_PORT);`);
+    fs.writeFileSync(path.join(cwd, "traffic.mjs"), `await (await fetch("http://127.0.0.1:" + process.env.PORT)).text();\n`);
+    const go = (args, env) => { const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", windowsHide: true, env: { ...process.env, APP_PORT: "0", NO_COLOR: "1", CTRLWHY_GITHUB: "off", ...env } }); return { code: r.status, out: r.stdout + r.stderr }; };
+    const record = ["record", "--with", "node traffic.mjs", "node", "app.js"];
+    const mine = go(record, { DB_CA: real.DB_CA });
+    assert.match(mine.out, /They also replay without what your shell has set/, mine.out);
+    assert.match(go(["test"], {}).out, /✓ 1 request: the same|✓ 1 request: 1 the same/);
+    const theirs = go(record, { DB_CA: real.DB_CA, ROOT_CERT: real.ROOT_CERT });
+    assert.match(theirs.out, /They need the file that ROOT_CERT names, and git doesn't have it: .*root\.crt In CI, write that file before the test/, theirs.out);
+    assert.doesNotMatch(theirs.out, /need the real value of/);
+    const t = go(["test"], {});
+    assert.equal(t.code, 2, t.out);
+    assert.match(t.out, /ROOT_CERT is not set here[\s\S]*set ROOT_CERT to where it is/);
+    assert.equal(go(["test"], { ROOT_CERT: real.ROOT_CERT }).code, 0);
+    for (const d of [dir, away]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
   });
 
   it("can also come from the shell", async () => {
@@ -801,6 +900,10 @@ http.createServer(async (req, res) => {
     const t = await start(["test"], await env({ ONCE: once }));
     assert.equal(t.code, 0, t.out);
     assert.match(t.out, /! GET \/me answered as recorded when it was asked again, so this is not counted: first/);
+    fs.writeFileSync(once, "");
+    const x = await start(["test", "--format", "junit"], await env({ ONCE: once }));
+    assert.equal(x.code, 0, x.out);
+    assert.match(x.out, /name="GET \/me \(#\d+\)"><system-out>It answered as recorded when it was asked again, so this is not counted: first/);
     assert.match(t.out, /9 requests: 9 the same/);
   });
 

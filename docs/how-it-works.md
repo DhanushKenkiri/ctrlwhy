@@ -26,7 +26,8 @@ Then it is replayed once more as if there was no `.env` and nothing set in your 
 that came from there are in `app.json`. Of what the shell has set, that is only what your code mentions. Numbers, switches and addresses
 that are in the recording anyway are kept. Everything else gets a stand-in of the same shape: `sk_live_51Hf…` becomes `sk_test_Rs80…`, and `postgres://ann:pass@db/shop` becomes `postgres://stand:in@db/shop`. That works because no
 database checks the password, and a token your app signs during the test is read by the same test. When a request does need the
-real value, such as a token that was signed before you recorded, `record` finds out which setting that is, and `test` asks for it.
+real value, such as a token that was signed before you recorded, `record` finds out which setting that is, and `test` asks for it. The name
+of a file that is in git, such as `./certs/ca.pem`, is kept. If git doesn't have the file, `record` says that CI will need it.
 Where a `.env` is there, or a variable is set, that is what counts.
 
 ## Replaying

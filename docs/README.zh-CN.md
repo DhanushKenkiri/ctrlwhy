@@ -47,7 +47,7 @@ npx ctrlwhy why "POST /orders" total     # 是哪一行让 total 变成这个值
 
 | | |
 |---|---|
-| **数据库** | PostgreSQL、MySQL、MariaDB、MongoDB、Redis、SQLite |
+| **数据库** | PostgreSQL、MySQL、MariaDB、MongoDB（包括 `mongodb+srv`）、Redis、SQLite，支持 TLS 连接 |
 | **ORM** | Prisma 4、6、7，TypeORM，Sequelize，Drizzle，Knex，Mongoose |
 | **框架** | Express、Fastify、NestJS、Next.js（生产构建）、Hono、Koa |
 | **Node** | 18 及以上，JavaScript 或 TypeScript |

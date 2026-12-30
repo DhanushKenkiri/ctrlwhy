@@ -10,7 +10,7 @@ import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { allVaries, durations, faceless, madeUp, tellsNothing, valueAt } from "./same";
 import { play, start, Tail, type Note } from "./run";
-import { envFiles, FILE, fromShell, settingsOf, standIn } from "./settings";
+import { envFiles, FILE, fromShell, settingsOf, standIns } from "./settings";
 import { pair, verdict } from "./test";
 import { build } from "./workshop";
 import { FOLDER, loadApp, loadTests, save, saveApp, saveTest, type Test } from "./store";
@@ -31,8 +31,8 @@ export interface RecordOptions {
 export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; without?: string; failed?: { why: string; output: string } }
 /** Not as recorded, but the same in every replay. */
 export interface Steady { test: Test; at: string; was: Json | undefined; now: Json | undefined }
-/** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. */
-export interface Need { name: string; tests: Test[] }
+/** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. `file`: it names one that git doesn't have. */
+export interface Need { name: string; tests: Test[]; file?: string }
 
 const ASSET = /\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|mp4|webm|wasm)$/i;
 
@@ -156,15 +156,15 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   if (process.env.NODE_ENV) app.env = { ...app.env, NODE_ENV: process.env.NODE_ENV };
   if (Object.keys(real).length) {
     o.onAway?.(without);
-    needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), said);
+    needs = await away(o.cwd, root, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), said);
   }
   if (app.env) saveApp(dir, app);
   return { ...base, tests, results: checked.results, steady: checked.steady.filter((s) => !s.test.r.skip), needs, without };
 }
 
 /** Keeps the settings from .env and the shell, with stand-ins for the secrets, and finds out by running it which of them won't do. */
-async function away(cwd: string, dir: string, app: App, tests: Test[], results: Map<number, Result>, real: Record<string, string>, hide: string[], said: string): Promise<Need[]> {
-  const kept = new Map(Object.entries(real).map(([k, v]) => [k, standIn(k, v, said)]));
+async function away(cwd: string, root: string | null, dir: string, app: App, tests: Test[], results: Map<number, Result>, real: Record<string, string>, hide: string[], said: string): Promise<Need[]> {
+  const { kept, files } = await standIns(cwd, root, real, said);
   const fine = (t: Test, r: Map<number, Result>): boolean => ["same", "reads"].includes(verdict(r.get(t.n), t));
   const good = tests.filter((t) => fine(t, results));
   let runs = 0;
@@ -191,7 +191,7 @@ async function away(cwd: string, dir: string, app: App, tests: Test[], results: 
   app.env = { ...app.env, ...Object.fromEntries([...kept].filter((x): x is [string, string] => x[1] !== undefined)) };
   const needs = [...new Set([...(app.needs || []), ...found.map((x) => x.name)])];
   app.needs = needs.length ? needs : undefined;
-  return found;
+  return found.map((x) => ({ ...x, file: files.get(x.name) }));
 }
 
 /**

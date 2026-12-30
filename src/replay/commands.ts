@@ -11,7 +11,7 @@ import { makeDemo } from "./demo/demo";
 import { describe, record } from "./record";
 import { annotations, blamed, foundLines, junit, plain, plural, results, summary, type Paint } from "./report";
 import { play, type Played } from "./run";
-import { FILE, lacking } from "./settings";
+import { FILE, filesAmong, lacking } from "./settings";
 import { findFolder, loadApp, loadTests, type Test } from "./store";
 import { tell, type Story } from "./story";
 import { count, explain, pair, troubleLines, verdict } from "./test";
@@ -83,7 +83,11 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
   for (const [host, x] of Object.entries(res.app.services)) if (x.is === "nobody") line(`${c.coral("!")} Nobody answered at ${host} while recording ${c.dim(`(${x.hello}). It will be the same in every test. If that was a mistake, start it and record again.`)}`);
   if (res.needs?.length) {
     if (res.needs[0].name === FILE) line(`${c.coral("!")} The app doesn't work without the file .env itself. ${c.dim(writeIt)}`);
-    else line(`${c.coral("!")} Without ${res.without} they need the real value of ${list(res.needs.map((x) => x.name))}. ${c.dim(howTo(res.needs.map((x) => x.name)))}`);
+    else {
+      const values = res.needs.filter((x) => !x.file).map((x) => x.name);
+      if (values.length) line(`${c.coral("!")} Without ${res.without} they need the real value of ${list(values)}. ${c.dim(howTo(values))}`);
+      for (const x of res.needs) if (x.file) line(`${c.coral("!")} They need the file that ${x.name} names, and git doesn't have it: ${x.file} ${c.dim(howToFile([x.name]))}`);
+    }
     if (res.needs[0].name !== FILE) for (const x of res.needs.slice(0, 5)) line(c.dim(`    ${x.name}: ${x.tests.length ? `${x.tests.slice(0, 3).map((t) => t.r.request).join(", ")}${x.tests.length > 3 ? ` and ${x.tests.length - 3} more` : ""}` : "the app doesn't start with another one"}`));
   } else if (res.needs) line(c.dim(`  They also replay without ${res.without}, as in CI. The secrets in there are not in the recording.`));
   line(c.dim(`\nNext: change something, then run `) + "ctrlwhy test");
@@ -92,7 +96,12 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
 
 const list = (l: string[]): string => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0]);
 const writeIt = "In CI, write it before the test, for example from a secret: echo \"$DOTENV\" > .env";
-const missing = (no: string[]): string => no.includes(FILE) ? `There is no .env here, and the app doesn't work without that file.\n${writeIt}` : `${list(no)} ${no.length > 1 ? "are" : "is"} not set here, and the recorded requests need the value ${no.length > 1 ? "they" : "it"} had while recording.\n${howTo(no)}`;
+const missing = (no: string[], app: App): string => {
+  if (no.includes(FILE)) return `There is no .env here, and the app doesn't work without that file.\n${writeIt}`;
+  const files = filesAmong(no, app), values = no.filter((k) => !files.includes(k)), many = no.length > 1;
+  return [`${list(no)} ${many ? "are" : "is"} not set here, and the recorded requests need the value ${many ? "they" : "it"} had while recording.`, ...(values.length ? [howTo(values)] : []), ...(files.length ? [howToFile(files)] : [])].join("\n");
+};
+const howToFile = (names: string[]): string => names.map((k) => `In CI, write that file before the test, for example from a secret, and set ${k} to where it is.`).join("\n");
 const howTo = (names: string[]): string => `In CI, add ${names.length > 1 ? "them as secrets" : "it as a secret"}: env: { ${names.map((k) => `${k}: "\${{ secrets.${k} }}"`).join(", ")} }`;
 
 const notYet = (what: string[], c: Paint): string => (what.length ? `Not understood yet: ${what.slice(0, 4).join(", ")}. ${c.dim("Tell us: https://github.com/DhanushKenkiri/ctrlwhy/issues")}` : "");
@@ -126,7 +135,7 @@ export function choose(tests: Test[], args: string[]): Test[] {
 /** Runs what is in the folder now. */
 async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promise<Played> {
   const s = status(), no = lacking(p.cwd, p.app);
-  if (no.length) throw new Error(missing(no));
+  if (no.length) throw new Error(missing(no, p.app));
   if (p.app.build && !flags["no-build"]) {
     s.say(`Building (${p.app.build})…`);
     const b = await build(p.app.build, p.cwd, p.app);
@@ -144,9 +153,9 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   const json = Boolean(flags.json), asJUnit = !json && flags.format === "junit";
   const no = lacking(p.cwd, p.app);
   if (no.length) {
-    if (json) line(JSON.stringify({ ok: false, error: missing(no), needs: no }, null, 2));
-    else if (asJUnit) line(junit(chosen, { error: missing(no) }));
-    else line(`${c.coral("✗")} ${missing(no)}`);
+    if (json) line(JSON.stringify({ ok: false, error: missing(no, p.app), needs: no }, null, 2));
+    else if (asJUnit) line(junit(chosen, { error: missing(no, p.app) }));
+    else line(`${c.coral("✗")} ${missing(no, p.app)}`);
     return 2;
   }
   // A green tick for nothing would be the worst answer of all.
@@ -157,7 +166,13 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     else line(`${c.coral("✗")} ${why}\n${chosen.slice(0, 5).map((t) => `    ${t.r.request}   ${c.dim(t.r.skip!)}`).join("\n")}\n${c.dim("Record them again: ")}ctrlwhy record ${p.app.command.join(" ")}`);
     return 2;
   }
-  const played = await replay(p, flags, chosen, c);
+  let played: Played;
+  try { played = await replay(p, flags, chosen, json || asJUnit ? plain : c); } catch (e) {
+    // Whoever reads the report should find out there that the build failed.
+    if (!json && !asJUnit) throw e;
+    line(json ? JSON.stringify({ ok: false, error: (e as Error).message }, null, 2) : junit(chosen, { error: (e as Error).message }));
+    return 2;
+  }
   const ms = Date.now() - began;
   if (!played.ok && !played.results.size) {
     if (json) line(JSON.stringify({ ok: false, error: played.why, output: played.output.slice(-4000) }, null, 2));
@@ -205,7 +220,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     }
   }
   if (json) { line(JSON.stringify({ ...asJson(chosen, played, s, found, stories), unsteady: unsteady.map((u) => ({ request: u.t.r.request, was: u.was })) }, null, 2)); return failing.length ? 1 : 0; }
-  if (asJUnit) { line(junit(chosen, { played, failing, found, stories })); return failing.length ? 1 : 0; }
+  if (asJUnit) { line(junit(chosen, { played, failing, found, stories, notes: new Map(unsteady.map((u) => [u.t.n, `It answered as recorded when it was asked again, so this is not counted: ${u.was}`])) })); return failing.length ? 1 : 0; }
   if (found) {
     line();
     for (const l of foundLines(found, stories, p.tests, c)) line(l);

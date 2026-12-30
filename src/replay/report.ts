@@ -124,7 +124,7 @@ function xml(text: string): string {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-type JUnitRun = { played: Played; failing: number[]; found?: Found; stories: Map<Cause, Story> } | { error: string };
+type JUnitRun = { played: Played; failing: number[]; found?: Found; stories: Map<Cause, Story>; notes?: Map<number, string> } | { error: string };
 
 export function junit(tests: Test[], run: JUnitRun): string {
   const failed = new Set("error" in run ? [] : run.failing);
@@ -140,7 +140,8 @@ export function junit(tests: Test[], run: JUnitRun): string {
       errors++;
       return `${tag}><error message="Replay failed">${xml(run.error)}</error></testcase>`;
     }
-    if (!failed.has(t.n)) return `${tag}/>`;
+    const note = run.notes?.get(t.n);
+    if (!failed.has(t.n)) return note ? `${tag}><system-out>${xml(note)}</system-out></testcase>` : `${tag}/>`;
     const detail = results([t], run.played, plain);
     const message = detail[1]?.trim() || detail[0];
     if (run.found) {

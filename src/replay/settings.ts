@@ -87,6 +87,27 @@ export function fill(cwd: string, app: App): Settings {
   return Object.fromEntries(kept.filter(([k]) => !(k in here)));
 }
 
+const NOT_IN_GIT = /^stand-in\/file(?:\.\w+)?$/;
+/** Of these settings, the ones that name a file which git doesn't have, such as a certificate in a home folder. */
+export const filesAmong = (names: string[], app: App): string[] => names.filter((k) => NOT_IN_GIT.test(app.env?.[k] || ""));
+
+/**
+ * What to keep of these settings. One that names a file of the project keeps that name, written as seen from here, because
+ * everybody who has the code has the file. `files`: the ones that are only on this computer.
+ */
+export async function standIns(cwd: string, root: string | null, real: Settings, said: string): Promise<{ kept: Map<string, string | undefined>; files: Map<string, string> }> {
+  const kept = new Map<string, string | undefined>(), files = new Map<string, string>();
+  for (const [k, v] of Object.entries(real)) {
+    const file = v.length < 1000 && /[\\/.]/.test(v) && !/[\n\0]|:\/\//.test(v) ? path.resolve(cwd, v) : "";
+    if (!file || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) { kept.set(k, standIn(k, v, said)); continue; }
+    const top = fs.realpathSync(root || cwd), at = fs.realpathSync(file), from = path.relative(top, at);
+    const ours = !from.startsWith("..") && !path.isAbsolute(from) && !(root && await git(["check-ignore", "--", from], top).then(Boolean, () => false));
+    if (ours) kept.set(k, path.isAbsolute(v) ? "./" + path.relative(fs.realpathSync(cwd), at).replace(/\\/g, "/") : v);
+    else { kept.set(k, `stand-in/file${path.extname(v).replace(/[^\w.]/g, "")}`); files.set(k, v); }
+  }
+  return { kept, files };
+}
+
 /** Settings that can't be stood in for and that nobody has set here. */
 export function lacking(cwd: string, app: App): string[] {
   if (!app.needs?.length) return [];
@@ -136,7 +157,7 @@ const PUBLIC = /^(?:NEXT_PUBLIC|VITE|REACT_APP|NUXT_PUBLIC|PUBLIC|EXPO_PUBLIC)_/
 const PLAIN = [
   /^$/, /^(?:true|false|yes|no|on|off|null|none)$/i, /^-?\d{1,7}(?:\.\d{1,4})?$/, /^\d{1,5} ?(?:ms|s|m|h|d|w|y|sec|min|hours?|days?|minutes?|seconds?|kb|mb|gb)$/i,
   /^(?:development|dev|production|prod|testing|test|staging|local|debug|info|warn|warning|error|verbose|silent|trace|fatal|https?|memory|redis|postgres|postgresql|pg|mysql2?|mariadb|sqlite3?|better-sqlite3|mongodb|smtp|console|json|pretty|lax|strict|file|disk|s3|utf-?8|utc|public|hs(?:256|384|512)|rs256|es256|sha(?:1|256|512)|aes-\d+-\w+)$/i,
-  /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1?)(?::\d{1,5})?$/i, /^(?:file:)?\.{0,2}\/?(?:[\w-]+\/)*[\w-]+\.(?:db|sqlite3?|json|ya?ml|log)$/i, /^[a-z]{2}(?:[-_][A-Z]{2})?$/, /^(?:Africa|America|Asia|Atlantic|Australia|Europe|Pacific|Etc)\/[\w+-]+(?:\/\w+)?$/, /^\*$/,
+  /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1?)(?::\d{1,5})?$/i, /^(?:file:)?\.{0,2}\/?(?:[\w-]+\/)*[\w-]+\.(?:db|sqlite3?|json|ya?ml|log)$/i, /^\.{1,2}(?:\/[\w@+. -]+)+\/?$/, /^\/$/, /^[a-z]{2}(?:[-_][A-Z]{2})?$/, /^(?:Africa|America|Asia|Atlantic|Australia|Europe|Pacific|Etc)\/[\w+-]+(?:\/\w+)?$/, /^\*$/,
 ];
 const plain = (v: string): boolean => PLAIN.some((p) => p.test(v));
 
@@ -176,6 +197,8 @@ export function standIn(name: string, v: string, said: string): string | undefin
   const start = v.match(/^(?:(?:sk|pk|rk)_(?:test|live)_|whsec_|xox[abp]-|xapp-|SG\.|re_|gh[pous]_|AKIA|AC(?=[0-9a-f]{32}$)|sk-)/)?.[0];
   if (start) return start.replace("live", "test") + noise(name, Math.max(24, v.length - start.length), start === "AC" ? "hex" : "base64");
   if (/^[\w+/-]{20,}={0,2}$/.test(v) && /\d/.test(v)) { const end = v.match(/=*$/)![0]; return noise(name, v.length - end.length, "base64") + end; }
+  // A folder somewhere on this computer. The app may make it, and that shouldn't be in the project.
+  if (/^(?:[a-z]:)?[\\/][^\\/]+[\\/]/i.test(v)) return `/tmp/stand-in-for-${name}`;
   // Some keys have to be exactly this long, others at least so long.
   const n = [16, 24, 32, 48, 64].includes(v.length) ? v.length : 40;
   return `stand-in-for-${name}-`.padEnd(n, "stand-in-").slice(0, Math.max(n, v.length === n ? 0 : `stand-in-for-${name}`.length));
