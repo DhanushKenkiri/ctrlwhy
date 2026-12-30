@@ -9,7 +9,7 @@ import { blameAnswer, changedFiles, findCauses, type Cause, type Found } from ".
 import type { App, Json, Recording } from "./format";
 import { makeDemo } from "./demo/demo";
 import { describe, record } from "./record";
-import { annotations, blamed, foundLines, plural, results, summary, type Paint } from "./report";
+import { annotations, blamed, foundLines, junit, plain, plural, results, summary, type Paint } from "./report";
 import { play, type Played } from "./run";
 import { FILE, lacking } from "./settings";
 import { findFolder, loadApp, loadTests, type Test } from "./store";
@@ -137,23 +137,27 @@ async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promi
 
 export async function testCommand(args: string[], flags: Flags, c: Paint): Promise<number> {
   const p = project(), chosen = choose(p.tests, args), began = Date.now();
-  const quiet = Boolean(flags.json);
+  const json = Boolean(flags.json), asJUnit = !json && flags.format === "junit";
   const no = lacking(p.cwd, p.app);
   if (no.length) {
-    if (quiet) line(JSON.stringify({ ok: false, error: missing(no), needs: no }, null, 2)); else line(`${c.coral("✗")} ${missing(no)}`);
+    if (json) line(JSON.stringify({ ok: false, error: missing(no), needs: no }, null, 2));
+    else if (asJUnit) line(junit(chosen, { error: missing(no) }));
+    else line(`${c.coral("✗")} ${missing(no)}`);
     return 2;
   }
   // A green tick for nothing would be the worst answer of all.
   if (chosen.every((t) => t.r.skip)) {
     const why = `${chosen.length > 1 ? `None of the ${chosen.length} requests` : chosen[0].r.request} can be replayed, so nothing was tested.`.replace(/^(\S+ \S+) can be/, "$1 can't be");
-    if (quiet) line(JSON.stringify({ ok: false, error: why, requests: chosen.map((t) => ({ n: t.n, request: t.r.request, skip: t.r.skip })) }, null, 2));
+    if (json) line(JSON.stringify({ ok: false, error: why, requests: chosen.map((t) => ({ n: t.n, request: t.r.request, skip: t.r.skip })) }, null, 2));
+    else if (asJUnit) line(junit(chosen, { error: why }));
     else line(`${c.coral("✗")} ${why}\n${chosen.slice(0, 5).map((t) => `    ${t.r.request}   ${c.dim(t.r.skip!)}`).join("\n")}\n${c.dim("Record them again: ")}ctrlwhy record ${p.app.command.join(" ")}`);
     return 2;
   }
   const played = await replay(p, flags, chosen, c);
   const ms = Date.now() - began;
   if (!played.ok && !played.results.size) {
-    if (quiet) line(JSON.stringify({ ok: false, error: played.why, output: played.output.slice(-4000) }, null, 2));
+    if (json) line(JSON.stringify({ ok: false, error: played.why, output: played.output.slice(-4000) }, null, 2));
+    else if (asJUnit) line(junit(chosen, { error: failure(played, p.cwd, plain) }));
     else line(failure(played, p.cwd, c));
     return 2;
   }
@@ -175,7 +179,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
     failing = failing.filter((n) => !unsteady.some((u) => u.t.n === n));
   }
   const s = count(chosen, played.results);
-  if (!quiet) {
+  if (!json && !asJUnit) {
     for (const l of results(chosen, played, c)) line(l);
     for (const u of unsteady) line(`${c.coral("!")} ${u.t.r.request} ${c.dim(`answered as recorded when it was asked again, so this is not counted: ${u.was}`)}`);
     line(summary(chosen, played, c, ms));
@@ -196,7 +200,8 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
       } finally { st.end(); }
     }
   }
-  if (quiet) { line(JSON.stringify({ ...asJson(chosen, played, s, found, stories), unsteady: unsteady.map((u) => ({ request: u.t.r.request, was: u.was })) }, null, 2)); return failing.length ? 1 : 0; }
+  if (json) { line(JSON.stringify({ ...asJson(chosen, played, s, found, stories), unsteady: unsteady.map((u) => ({ request: u.t.r.request, was: u.was })) }, null, 2)); return failing.length ? 1 : 0; }
+  if (asJUnit) { line(junit(chosen, { played, failing, found, stories })); return failing.length ? 1 : 0; }
   if (found) {
     line();
     for (const l of foundLines(found, stories, p.tests, c)) line(l);
@@ -205,7 +210,6 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   if (s.changed || (flags.strict && s.reads)) line(c.dim("If the new answer is right: ") + "ctrlwhy accept");
   if (s.asks) line(c.dim("If the new question is right, record again with the database running: ") + `ctrlwhy record ${p.app.command.join(" ")}`);
   if (flags.format === "github" && process.env.GITHUB_STEP_SUMMARY) {
-    const plain: Paint = { teal: (x) => x, coral: (x) => x, dim: (x) => x, bold: (x) => x };
     const text = [...results(chosen, played, plain), summary(chosen, played, plain, ms), "", ...(found ? foundLines(found, stories, p.tests, plain) : [])].join("\n");
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Ctrl+Why\n\n\`\`\`diff\n${text}\n\`\`\`\n\n`, "utf8");
   }

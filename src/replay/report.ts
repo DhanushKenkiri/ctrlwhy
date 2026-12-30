@@ -1,4 +1,4 @@
-// What people see in the terminal, on a pull request and as JSON.
+// What people see in the terminal, on a pull request and in CI reports.
 import type { CommitMeta } from "../core/git";
 import { ago, clip } from "../core/util";
 import type { Blamed, Cause, Found, Hunk } from "./culprit";
@@ -8,6 +8,7 @@ import type { Story, Told } from "./story";
 import { calls, count, explain, show, verdict } from "./test";
 
 export interface Paint { teal(s: string): string; coral(s: string): string; dim(s: string): string; bold(s: string): string }
+export const plain: Paint = { teal: (x) => x, coral: (x) => x, dim: (x) => x, bold: (x) => x };
 export const plural = (n: number, one: string, many = one + "s"): string => `${n} ${n === 1 ? one : many}`;
 const secs = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
@@ -115,6 +116,43 @@ export function blamed(b: Blamed, t: Test, field: string | undefined, story: Sto
   else out.push(`It has been since the first commit, ${c.teal(b.first!.sha.slice(0, 7))} ${b.first!.subject} ${c.dim(who(b.first!))}.`);
   out.push("", c.dim(`${plural(b.searched, "commit")} searched in ${plural(b.ran, "run")}, ${secs(b.ms)}.`));
   return out;
+}
+
+// Request names and explanations can contain markup or characters XML 1.0 cannot represent.
+function xml(text: string): string {
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/gu, "�")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+
+type JUnitRun = { played: Played; failing: number[]; found?: Found; stories: Map<Cause, Story> } | { error: string };
+
+export function junit(tests: Test[], run: JUnitRun): string {
+  const failed = new Set("error" in run ? [] : run.failing);
+  let skipped = 0, errors = 0;
+  const cases = tests.map((t) => {
+    // CI tools merge cases with identical names. A route can have several recordings.
+    const tag = `  <testcase classname="ctrlwhy" name="${xml(t.r.request)} (#${t.n})"`;
+    if (t.r.skip) {
+      skipped++;
+      return `${tag}><skipped message="${xml(t.r.skip)}"/></testcase>`;
+    }
+    if ("error" in run) {
+      errors++;
+      return `${tag}><error message="Replay failed">${xml(run.error)}</error></testcase>`;
+    }
+    if (!failed.has(t.n)) return `${tag}/>`;
+    const detail = results([t], run.played, plain);
+    const message = detail[1]?.trim() || detail[0];
+    if (run.found) {
+      const causes = run.found.causes.filter((x) => x.tests.includes(t.n));
+      const outside = run.found.outside.filter((x) => x.tests.includes(t.n));
+      if (causes.length || outside.length) detail.push(...foundLines({ ...run.found, causes, outside }, run.stories, tests, plain));
+    }
+    return `${tag}><failure message="${xml(message)}">${xml(detail.join("\n").trimEnd())}</failure></testcase>`;
+  });
+  return ['<?xml version="1.0" encoding="UTF-8"?>',
+    `<testsuite name="Ctrl+Why" tests="${tests.length}" failures="${failed.size}" errors="${errors}" skipped="${skipped}">`,
+    ...cases, "</testsuite>"].join("\n");
 }
 
 /** GitHub shows these on the changed lines of a pull request. */
