@@ -10,7 +10,7 @@ import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { allVaries, durations, faceless, madeUp, tellsNothing, valueAt } from "./same";
 import { play, start, Tail, type Note } from "./run";
-import { envFiles, FILE, settingsOf, standIn } from "./settings";
+import { envFiles, FILE, fromShell, settingsOf, standIn } from "./settings";
 import { pair, verdict } from "./test";
 import { build } from "./workshop";
 import { FOLDER, loadApp, loadTests, save, saveApp, saveTest, type Test } from "./store";
@@ -25,10 +25,10 @@ export interface RecordOptions {
   onListening?: (port: number) => void;
   onRequest?: (r: Recording) => void;
   onChecking?: (n: number) => void;
-  onAway?: () => void;            // now without the .env
+  onAway?: (what: string) => void;  // now without the .env, or without what the shell has set
 }
 
-export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; failed?: { why: string; output: string } }
+export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; without?: string; failed?: { why: string; output: string } }
 /** Not as recorded, but the same in every replay. */
 export interface Steady { test: Test; at: string; was: Json | undefined; now: Json | undefined }
 /** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. */
@@ -147,18 +147,22 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   for (const [c, n] of or) { const r = list.find((x) => x.n === n)?.r; if (r) maybe.set(c, r); }
   const checked = await settle(o.cwd, dir, app, tests, maybe);
   if (checked.failed) return { ...base, tests, results: checked.results, failed: checked.failed };
-  const real = settingsOf(o.cwd, app, names, mode || "development");
+  const said = JSON.stringify([app.services, boot, tests.map((t) => t.r)]);
+  const file = settingsOf(o.cwd, app, names, mode || "development"), given = await fromShell(o.cwd, root, names, said);
+  for (const k of Object.keys(file)) delete given[k];
+  const real = { ...given, ...file };
+  const without = [Object.keys(file).length ? "your .env" : "", Object.keys(given).length ? "what your shell has set" : ""].filter(Boolean).join(" and ");
   let needs: Need[] | undefined;
   if (process.env.NODE_ENV) app.env = { ...app.env, NODE_ENV: process.env.NODE_ENV };
   if (Object.keys(real).length) {
-    o.onAway?.();
-    needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), JSON.stringify([app.services, boot, tests.map((t) => t.r)]));
+    o.onAway?.(without);
+    needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), said);
   }
   if (app.env) saveApp(dir, app);
-  return { ...base, tests, results: checked.results, steady: checked.steady.filter((s) => !s.test.r.skip), needs };
+  return { ...base, tests, results: checked.results, steady: checked.steady.filter((s) => !s.test.r.skip), needs, without };
 }
 
-/** Keeps the settings from .env, with stand-ins for the secrets, and finds out by running it which of them won't do. */
+/** Keeps the settings from .env and the shell, with stand-ins for the secrets, and finds out by running it which of them won't do. */
 async function away(cwd: string, dir: string, app: App, tests: Test[], results: Map<number, Result>, real: Record<string, string>, hide: string[], said: string): Promise<Need[]> {
   const kept = new Map(Object.entries(real).map(([k, v]) => [k, standIn(k, v, said)]));
   const fine = (t: Test, r: Map<number, Result>): boolean => ["same", "reads"].includes(verdict(r.get(t.n), t));
@@ -303,7 +307,7 @@ Real requests to this app, with every answer its databases and other services ga
 \`npx ctrlwhy test\` sends them again and answers the app from these files. No database is started.
 When an answer changes, it names the commit and the line that changed it.
 
-\`app.json\` has the settings that came from .env. Passwords and keys in it are stand-ins.
+\`app.json\` has the settings that came from .env or the shell. Passwords and keys in it are stand-ins.
 
 \`npx ctrlwhy accept\` keeps the new answers when the change was meant.
 `;

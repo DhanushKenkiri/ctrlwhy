@@ -17,6 +17,8 @@
 - **Nothing is left out in silence.** When every replay gives the same answer, but not the recorded one, `record` names the
   field and both values. It used to count as "different on every run". A request with nothing left to compare says that it
   can't be replayed, instead of passing.
+- **Settings from your shell.** What you give your app as `DATABASE_URL=… npm start`, through Docker or a secrets tool is kept
+  the way `.env` is, if your code mentions it: with a stand-in for every password and key. So those apps replay in CI too.
 - A request that fails once while the app starts ("503, under pressure") is tried again before `record` gives up on it, and
   an app with several servers can be tested on other ports than the ones it was recorded on.
 

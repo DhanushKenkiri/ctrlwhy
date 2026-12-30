@@ -604,6 +604,31 @@ describe("settings from .env", () => {
     assert.equal(R.standIn("KEY", "-----BEGIN RSA PRIVATE KEY-----\nabc", said), undefined);
   });
 
+  it("can also come from the shell", async () => {
+    const dir = tempDir("shell");
+    fs.mkdirSync(path.join(dir, "lib"));
+    fs.writeFileSync(path.join(dir, "lib", "config.js"), `module.exports = Object.fromEntries(["API_KEY", "SHOP_NAME", "GREETING", "GITHUB_CLIENT_ID", "USERS_LIMIT"].map((k) => { if (!process.env[k]) { console.error("Missing " + k); process.exit(1); } return [k, process.env[k]]; }));`);
+    fs.writeFileSync(path.join(dir, "app.js"), `const c = require("./lib/config"); require("node:http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(q.url === "/key" ? { key: process.env.LENGTH ? c.API_KEY.length : c.API_KEY.startsWith("sk_") } : { shop: c.SHOP_NAME })); }).listen(process.env.APP_PORT);`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (const u of ["/", "/key"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\n`);
+    const go = (args, env = {}) => { const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", windowsHide: true, env: { ...process.env, APP_PORT: "0", NO_COLOR: "1", CTRLWHY_GITHUB: "off", ...env } }); return { code: r.status, out: r.stdout + r.stderr }; };
+    const r = go(["record", "--with", "node traffic.mjs", "node", "app.js"], { API_KEY: "sk_live_51HfKJSDF83hfAbCdEf0", SHOP_NAME: "Corner Notes", GREETING: "private words", NOT_THEIRS: "nobody's business", GITHUB_CLIENT_ID: "Iv1.8a61f9b3a7aba766", USERS_LIMIT: "25" });
+    assert.match(r.out, /They also replay without what your shell has set, as in CI/, r.out);
+    const text = fs.readFileSync(path.join(dir, ".ctrlwhy", "app.json"), "utf8"), { env } = JSON.parse(text);
+    assert.equal(env.SHOP_NAME, "Corner Notes");
+    assert.match(env.API_KEY, /^sk_test_/);
+    assert.equal(env.USERS_LIMIT, "25");
+    assert.ok(env.GITHUB_CLIENT_ID);
+    assert.doesNotMatch(text, /51HfK|8a61f9b3|private words|NOT_THEIRS|nobody's|"PATH"|"HOME"/i);
+    const t = go(["test"]);
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /✓ 2 requests: 2 the same/, t.out);
+    // An answer that is made from the secret itself needs the real one, and that is said.
+    const l = go(["record", "--with", "node traffic.mjs", "node", "app.js"], { API_KEY: "sk_live_51HfKJSDF83hfAbCdEf0", SHOP_NAME: "Corner Notes", GREETING: "private words", LENGTH: "1", GITHUB_CLIENT_ID: "Iv1.8a61f9b3a7aba766", USERS_LIMIT: "25" });
+    assert.match(l.out, /Without what your shell has set they need the real value of API_KEY\./, l.out);
+    assert.match(l.out, /API_KEY: GET \/key/, l.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
   it("make a recording work without the file, and say which secret is needed as it is", async () => {
     const dir = tempDir("settings"), { spawn } = await import("node:child_process");
     fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), { createHmac } = require("node:crypto"), fs = require("node:fs");

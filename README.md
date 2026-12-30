@@ -168,8 +168,8 @@ jobs:
       - run: npx ctrlwhy test --format github
 ```
 
-No database service in the workflow, and usually no secrets: `record` keeps the settings from your `.env` with a stand-in for every
-password and key, and checks that the requests replay with them. If one needs the real value, it tells you which. The line that
+No database service in the workflow, and usually no secrets: `record` keeps the settings from your `.env`, and from 0.7.1
+those from your shell, with a stand-in for every password and key, and checks that the requests replay with them. If one needs the real value, it tells you which. The line that
 changed an answer is marked on the pull request, with the reason it was that way.
 
 For Jenkins, GitLab or Buildkite, save the JUnit report with `npx ctrlwhy test --format junit > results.xml` (from 0.7.1).
@@ -191,7 +191,7 @@ what changed an answer.
 ## Good to know
 
 - **What is in the files.** Requests to your app are kept as they were, with cookies and form fields, and so are the rows your
-  database returned. Record against a development database. Passwords and keys from `.env` and the headers sent to other
+  database returned. Record against a development database. Passwords and keys from `.env` or your shell and the headers sent to other
   services are never written down, and keys in their URLs and bodies are replaced.
 - **Old commits run with today's `node_modules`.** If the app doesn't start at a commit, that commit is skipped, and if the
   answer could be in several skipped ones, all of them are named.

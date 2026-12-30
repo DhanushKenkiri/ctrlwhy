@@ -1,10 +1,11 @@
-// What the app finds in its .env. Git doesn't have that file, so a fresh checkout, such as the one in CI, doesn't either, and
-// most apps don't start without it. The recording keeps these settings, but no secret: a password, a key or anything else
+// What the app finds in its .env, and what it was given in the shell. A fresh checkout, such as the one in CI, has neither, and
+// most apps don't start without them. The recording keeps these settings, but no secret: a password, a key or anything else
 // that isn't harmless by its form gets a stand-in of the same shape. No database checks it, because there is none.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { git } from "../core/git";
 import { direct } from "./direct";
 import type { App } from "./format";
 
@@ -43,6 +44,39 @@ const read = (list: string[]): Settings => Object.assign({}, ...list.map((f) => 
 export function settingsOf(cwd: string, app: App, names: Set<string>, mode: string): Settings {
   const all = read(envFiles(cwd, app, mode));
   return Object.fromEntries(Object.entries(all).filter(([k]) => names.has(k) && !/^(?:PATH|HOME|NODE_OPTIONS|CTRLWHY_\w+)$/i.test(k)).map(([k, v]) => [k, process.env[k] ?? v]));
+}
+
+/** What every computer has, or what says how this one is set up. */
+const USUAL = new RegExp(`^(?:${[
+  "PATH", "PATHEXT", "HOME", "HOMEDRIVE", "HOMEPATH", "USER", "USERNAME", "USERPROFILE", "USERDOMAIN\\w*", "LOGNAME", "HOSTNAME", "COMPUTERNAME", "SHELL", "SHLVL", "PWD", "OLDPWD",
+  "TMP", "TEMP", "TMPDIR", "TERM", "TERM_\\w+", "TERMINFO", "COLORTERM", "LANG", "LANGUAGE", "LC_\\w+", "TZ", "EDITOR", "VISUAL", "PAGER", "DISPLAY", "OS", "COMSPEC", "WINDIR", "SYSTEMROOT", "SYSTEMDRIVE",
+  "PROGRAMFILES\\w*", "PROGRAMDATA", "PROCESSOR_\\w+", "NUMBER_OF_PROCESSORS", "APPDATA", "LOCALAPPDATA", "PUBLIC", "CI", "NODE", "NODE_ENV", "NODE_OPTIONS", "NODE_PATH", "NO_COLOR", "FORCE_COLOR", "INIT_CWD",
+  "(?:npm|CTRLWHY|RUNNER|VSCODE|NVM|XDG|SSH|WSL)_\\w+", "GIT_(?:EDITOR|PAGER|DIR|ASKPASS|SSH\\w*|AUTHOR_\\w+|COMMITTER_\\w+)", "GITHUB_(?:ACTIONS?|WORKSPACE|ENV|OUTPUT|PATH|RUN_\\w+)",
+].join("|")})$`, "i");
+const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|prisma|json)$/i, NOT_CODE = /(?:^|\/)(?:node_modules|\.git|\.ctrlwhy|dist|build|coverage|\.next)\/|(?:^|\/)package-lock\.json$|\.min\.js$/;
+
+/** The app's own files, those next to it first. */
+async function code(cwd: string, root: string | null): Promise<string[]> {
+  const listed = root ? (await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root).catch(() => "")).split("\0").map((f) => path.join(root, f)) : [];
+  const walk = (d: string, deep: number): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (deep && !NOT_CODE.test(`${e.name}/`) ? walk(path.join(d, e.name), deep - 1) : []) : [path.join(d, e.name)]));
+  const near = (f: string): number => Number(!f.startsWith(cwd + path.sep));
+  return (listed.length > 1 ? listed : walk(cwd, 6)).filter((f) => CODE.test(f) && !NOT_CODE.test(f.replace(/\\/g, "/"))).sort((a, b) => near(a) - near(b)).slice(0, 5000);
+}
+
+/** The settings that came from the shell, Docker or a tool that keeps secrets, if the app's code has a word for them. */
+export async function fromShell(cwd: string, root: string | null, names: Set<string>, said: string): Promise<Settings> {
+  const open = new Set([...names].filter((k) => /^[A-Z][A-Z0-9_]*$/.test(k) && process.env[k] !== undefined && !USUAL.test(k))), out: Settings = {};
+  const take = (k: string): void => { if (open.delete(k)) out[k] = process.env[k]!; };
+  // Those that a driver reads by itself are in nobody's code.
+  if (/"is":"postgres"/.test(said)) for (const k of ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE"]) take(k);
+  if (/\bamazonaws\.com\b/.test(said)) for (const k of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"]) take(k);
+  if (open.size) for (const f of await code(cwd, root)) {
+    if (!open.size) break;
+    let text: string;
+    try { if (fs.statSync(f).size > 500_000) continue; text = fs.readFileSync(f, "utf8"); } catch { continue; }
+    for (const w of new Set(text.match(/\b[A-Z][A-Z0-9_]*\b/g))) take(w);
+  }
+  return out;
 }
 
 /** What to give the app that it doesn't have here. A .env that is there wins, and so does what is set in the shell. */
