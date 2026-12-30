@@ -13,7 +13,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3", "settings", "report"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -180,6 +180,73 @@ describe("the sqlite3 package", () => {
     assert.deepEqual(calls.map((c) => [c.ask, c.with]), [["INSERT INTO t VALUES (?)", [[5]]], ["SELECT 1 WHERE id = ?", [1]], ["SELECT 2", undefined], ["SELECT * FROM nothing", [3]], ["SELECT 3", undefined], ["CREATE TABLE t (id)", undefined]]);
     const without = R.pretendSqlite3({ OPEN_CREATE: 4 }, (ask, args) => calls.find((c) => c.ask === ask && JSON.stringify(c.with) === JSON.stringify(args)));
     assert.deepEqual(await use(without), was);
+  });
+});
+
+describe("better-sqlite3 and Node's own SQLite", () => {
+  const req = createRequire(import.meta.url);
+  let own;
+  try { own = req("node:sqlite"); } catch { /* before Node 22 there is none */ }
+  const Real = own?.DatabaseSync, { dlopen } = process;
+  const back = () => { process.dlopen = dlopen; if (own) own.DatabaseSync = Real; };
+  after(back);
+  const matching = (calls, unknown = []) => (ask, args) => { const c = calls.find((x) => x.ask === ask && JSON.stringify(x.with) === JSON.stringify(args)); if (!c) unknown.push(ask); return c; };
+
+  // The native half, and the class for errors that its JavaScript half hands over, which insists on a code.
+  class SqliteError extends Error { constructor(m, code) { if (typeof code !== "string") throw new TypeError("Expected second argument to be a string"); super(m); this.code = code; } }
+  class Statement {
+    constructor(sql) { this.sql = sql; }
+    all(...a) { if (/\?/.test(this.sql) && !a.length) throw new RangeError("Too few parameter values were provided"); if (/twice/.test(this.sql)) throw new SqliteError("UNIQUE constraint failed: t.id", "SQLITE_CONSTRAINT_UNIQUE"); return [{ title: "Mug" }]; }
+    columns() { if (/^insert/i.test(this.sql)) throw new TypeError("The columns() method is only for statements that return data"); return [{ name: "title", column: "name", table: "items", database: "main", type: "TEXT" }]; }
+  }
+  const addon = (o) => {
+    process.dlopen = (m) => { m.exports = { Database: class { prepare(sql) { return new Statement(sql); } serialize() { return Buffer.from("SQLite format 3"); } } }; };
+    R.watchSqlite(o);
+    const m = { exports: {} };
+    process.dlopen(m, "/x/better_sqlite3.node");
+    m.exports.setErrorConstructor?.(SqliteError);
+    return new m.exports.Database("x.db");
+  };
+  const says = (f) => { try { return f(); } catch (e) { return [e.constructor.name, e.message, e.code]; } };
+  const use = (db) => [
+    says(() => db.prepare(" SELECT name AS title FROM items").columns()), says(() => db.prepare(" SELECT name AS title FROM items").all()),
+    says(() => db.prepare("INSERT INTO items VALUES (1)").columns()), says(() => db.prepare("SELECT ?").all()), says(() => db.prepare("INSERT twice").all()),
+  ];
+
+  it("gives columns() and every error back as they were", () => {
+    const calls = [];
+    const was = use(addon({ heard: (c) => calls.push(JSON.parse(JSON.stringify(c))) }));
+    back();
+    assert.equal(was[0][0].column, "name");
+    assert.deepEqual(was.slice(2), [["TypeError", "The columns() method is only for statements that return data", undefined], ["RangeError", "Too few parameter values were provided", undefined], ["SqliteError", "UNIQUE constraint failed: t.id", "SQLITE_CONSTRAINT_UNIQUE"]]);
+    assert.equal(calls[0].ask, "DESCRIBE SELECT name AS title FROM items");
+    assert.equal(R.writes({ to: "sqlite", ask: calls[0].ask }), false);
+    assert.deepEqual(use(addon({ find: matching(calls) })), was);
+    back();
+  });
+
+  it("says that a copy of the whole database is not in the recording", () => {
+    const calls = [], unknown = [];
+    assert.equal(String(addon({ heard: (c) => calls.push(c) }).serialize()), "SQLite format 3");
+    back();
+    assert.deepEqual(calls, []);
+    assert.equal(addon({ find: matching(calls, unknown) }).serialize().length, 0);
+    back();
+    assert.deepEqual(unknown, ["db.serialize(), a copy of the whole database"]);
+  });
+
+  it("does the same for columns() of node:sqlite", { skip: !Real?.prototype.prepare || !new Real(":memory:").prepare("SELECT 1").columns }, () => {
+    const calls = [], ask = (db) => db.prepare("SELECT id, name AS title FROM items").columns().map((c) => ({ ...c }));
+    R.watchSqlite({ heard: (c) => calls.push(JSON.parse(JSON.stringify(c))) });
+    const db = new own.DatabaseSync(":memory:");
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)");
+    const was = ask(db);
+    db.close();
+    back();
+    assert.deepEqual(was.map((c) => [c.name, c.column, c.type]), [["id", "id", "INTEGER"], ["title", "name", "TEXT"]]);
+    R.watchSqlite({ find: matching(calls) });
+    assert.deepEqual(ask(new own.DatabaseSync(":memory:")), was);
+    back();
   });
 });
 

@@ -29,6 +29,8 @@ export const unpack = (v: Json): unknown => {
 };
 
 const VERBS = ["run", "get", "all"];
+/** What a statement's columns() is asked as. No SQLite statement starts with this word, and it reads as what it is. */
+const describing = (sql: string): string => `DESCRIBE ${sql.trim()}`;
 export const args = (a: unknown[]): { with?: Json } => (a.length ? { with: a.map(pack) } : {});
 
 /** The statement as it is, with an ear on what it gives back. */
@@ -42,6 +44,10 @@ function listenTo(st: Any, sql: string, heard: (c: Call) => void): object {
         try { const v = (f as Fn).apply(t, a); heard({ to: "sqlite", ask: sql, ...args([...bound, ...a]), answer: { [k as string]: pack(v) } }); return v; }
         catch (e) { heard({ to: "sqlite", ask: sql, ...args([...bound, ...a]), answer: failed(e as Error) }); throw e; }
       };
+      if (k === "columns") return () => {
+        try { const v = (f as Fn).call(t); heard({ to: "sqlite", ask: describing(sql), answer: { columns: pack(v) } }); return v; }
+        catch (e) { heard({ to: "sqlite", ask: describing(sql), answer: failed(e as Error) }); throw e; }
+      };
       if (k === "iterate") return function* (...a: unknown[]) {
         const rows: Json[] = [];
         try { for (const r of (f as Fn).apply(t, a) as Iterable<unknown>) { rows.push(pack(r)); yield r; } } finally { heard({ to: "sqlite", ask: sql, ...args([...bound, ...a]), answer: { all: rows } }); }
@@ -52,16 +58,24 @@ function listenTo(st: Any, sql: string, heard: (c: Call) => void): object {
   return me;
 }
 
-export const failed = (e: Error & { code?: string; errcode?: number; errno?: number }): Json => ({ error: { message: e.message, ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}), ...(e.errno ? { errno: e.errno } : {}) } });
+export const failed = (e: Error & { code?: string; errcode?: number; errno?: number }): Json => ({ error: { message: e.message, ...(e instanceof TypeError || e instanceof RangeError ? { kind: e.name } : {}), ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}), ...(e.errno ? { errno: e.errno } : {}) } });
+
+/** The same error again. "Too few parameter values" comes from the driver, not from SQLite: it has no code, and better-sqlite3's
+ *  own class refuses to be made without one. */
+function again({ kind, ...e }: Obj, Own: ErrorClass): Error {
+  const m = String(e.message);
+  return Object.assign(kind === "TypeError" ? new TypeError(m) : kind === "RangeError" ? new RangeError(m) : typeof e.code === "string" ? new Own(m, e.code) : new Error(m), e);
+}
 
 /** A statement that knows only what was recorded. */
 function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: () => ErrorClass; after?: () => void; database?: unknown }): object {
   const bound: unknown[] = [];
   const ask = (verb: string, a: unknown[]): unknown => {
-    const got = find(sql, args([...bound, ...a]).with)?.answer as Obj | undefined;
-    if (!got) throw new (o.error())(`Not in the Ctrl+Why recording: ${sql.replace(/\s+/g, " ").slice(0, 120)}`, "SQLITE_ERROR");
+    const what = verb === "columns" ? describing(sql) : sql;
+    const got = find(what, verb === "columns" ? undefined : args([...bound, ...a]).with)?.answer as Obj | undefined;
+    if (!got) throw new (o.error())(`Not in the Ctrl+Why recording: ${what.replace(/\s+/g, " ").slice(0, 120)}`, "SQLITE_ERROR");
     o.after?.();
-    if (got.error) { const e = got.error as Obj; throw Object.assign(new (o.error())(String(e.message), e.code as string), e); }
+    if (got.error) throw again(got.error as Obj, o.error());
     if (verb in got) return unpack(got[verb]);
     // The same question, asked with another verb this time.
     if (verb === "all") return "get" in got ? [unpack(got.get)].filter((x) => x !== undefined) : [];
@@ -69,7 +83,7 @@ function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: ()
     return { changes: 0, lastInsertRowid: 0 };
   };
   const reads = /^\s*(?:select|pragma|values|with|explain)\b|\breturning\b/i.test(sql);
-  const me: Any = { source: sql, sourceSQL: sql, expandedSQL: sql, reader: reads, readonly: reads && !/\breturning\b/i.test(sql), busy: false, database: o.database, columns: () => [] };
+  const me: Any = { source: sql, sourceSQL: sql, expandedSQL: sql, reader: reads, readonly: reads && !/\breturning\b/i.test(sql), busy: false, database: o.database, columns: () => ask("columns", []) };
   for (const v of VERBS) me[v] = (...a: unknown[]) => ask(v, a);
   me.iterate = (...a: unknown[]) => (ask("all", a) as unknown[])[Symbol.iterator]();
   for (const k of ["pluck", "expand", "raw", "safeIntegers", "bind", "setReadBigInts", "setAllowBareNamedParameters", "setAllowUnknownNamedParameters", "setReturnArrays"]) me[k] = (...a: unknown[]) => { if (k === "bind") bound.push(...a); return me; };
@@ -129,7 +143,9 @@ function better(find: NonNullable<Names["find"]>): Any {
       me.exec = (sql: string) => { (answerFor(sql, find, { error }) as { run(): void }).run(); me.inTransaction = opens(sql, me.inTransaction as boolean); };
       me.close = () => { me.open = false; };
       for (const k of ["function", "aggregate", "table", "loadExtension", "defaultSafeIntegers", "unsafeMode"]) me[k] = () => undefined;
-      me.serialize = () => Buffer.alloc(0);
+      // The whole database doesn't belong in a recording. Asking for it is noted, so the request says that it can't be
+      // replayed, and the app goes on with nothing instead of stopping halfway.
+      me.serialize = () => { find("db.serialize(), a copy of the whole database", undefined); return Buffer.alloc(0); };
       return me;
     } as unknown as object,
   };

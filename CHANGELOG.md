@@ -8,6 +8,12 @@
   Thanks to [@llnzfr](https://github.com/llnzfr) (#40).
 - **German.** The same for German: "weil", "statt", "bitte nicht … ändern" and more.
   Thanks to [@goooseby](https://github.com/goooseby) (#41).
+- **JUnit XML.** `ctrlwhy test --format junit > results.xml` writes one test case per recorded request, for Jenkins, GitLab,
+  Buildkite and anything else that reads it. Thanks to [@4onv](https://github.com/4onv) (#47).
+- **SQLite, fixed.** `columns()` of better-sqlite3 and `node:sqlite` came back empty in a replay, which also broke Prisma 7
+  with SQLite. It is recorded now: if your app uses it, record once more. A request that calls `db.serialize()` says that it
+  can't be replayed, instead of passing with an empty copy. And an error of better-sqlite3 without a code, such as "Too few
+  parameter values were provided", keeps its own message. Found by [@sergio12S](https://github.com/sergio12S) (#46).
 
 ## 0.7.0 (2026-12-29)
 
