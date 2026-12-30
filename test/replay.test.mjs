@@ -13,7 +13,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3", "settings"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite3", "settings", "report"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -262,6 +262,34 @@ describe("the demo: from a changed answer to the reason", () => {
     assert.match(fs.readFileSync(summary, "utf8"), /Simplify the money helpers/);
   });
 
+  it("writes one JUnit case per request with the difference in the failure", () => {
+    const r = run(dir, ["test", "--format", "junit", "--no-find"]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.text, /^<\?xml [^>]+>\s*<testsuite [^>]*tests="5" failures="1"/);
+    assert.equal(r.text.match(/<testcase /g).length, 5);
+    assert.equal(r.text.match(/<failure /g).length, 1);
+    const failure = r.text.match(/<testcase [^>]*name="POST \/orders[^"]*"[^>]*>\s*<failure [^>]*>([\s\S]*?)<\/failure>/);
+    assert.ok(failure, r.text);
+    assert.match(failure[1], /total\s+54\.56\s+→\s+54\.55/);
+    assert.match(r.text, /<\/testsuite>\s*$/);
+  });
+
+  it("keeps JUnit explanations with the right recording even when requests have the same name", () => {
+    const tests = [1, 2].map((n) => ({ n, r: { request: 'GET /a?x=1&y="two"' } }));
+    const played = { results: new Map(), why: "No <answer>.\u0000" };
+    const causes = [{ tests: [1], hunks: [{ file: "shop.js", at: 3, was: ["before"], now: ["after"] }] }];
+    const found = { causes, outside: [{ tests: [2], why: "No history.", hints: [] }], commits: 1, ran: 1, ms: 10 };
+    const report = R.junit(tests, { played, failing: [1, 2], found, stories: new Map() });
+    assert.match(report, /GET \/a\?x=1&amp;y=&quot;two&quot;/);
+    assert.match(report, /No &lt;answer&gt;\./);
+    assert.doesNotMatch(report, /\u0000/);
+    const [first, second] = report.split("</testcase>");
+    assert.match(first, /shop\.js:3/);
+    assert.doesNotMatch(first, /No history/);
+    assert.match(second, /No history/);
+    assert.doesNotMatch(second, /shop\.js/);
+  });
+
   it("answers since when, for one field", () => {
     const r = run(dir, ["why", "POST /orders", "total"]);
     assert.equal(r.code, 0, r.out);
@@ -337,6 +365,10 @@ describe("the demo: from a changed answer to the reason", () => {
     const r = run(dir, ["test"]);
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /not-there/);
+    const report = run(dir, ["test", "1", "--format", "junit"]);
+    assert.equal(report.code, 2, report.out);
+    assert.match(report.text, /<testsuite [^>]*tests="1"[^>]*errors="1"/);
+    assert.match(report.text, /<error [^>]*>[\s\S]*not-there/);
     git(dir, "checkout", "-q", "server.js");
   });
 
@@ -350,6 +382,11 @@ describe("the demo: from a changed answer to the reason", () => {
     assert.match(all.out, /✗ None of the 2 requests can be replayed, so nothing was tested\.\n\s+GET \/a\s+It was not answered/);
     assert.match(one.out, /✗ GET \/a can't be replayed/);
     assert.equal(JSON.parse(run(dir, ["test", "--json"]).text).ok, false);
+    const report = run(dir, ["test", "--format", "junit"]);
+    assert.equal(report.code, 2, report.out);
+    assert.match(report.text, /<testsuite [^>]*tests="2"[^>]*skipped="2"/);
+    assert.match(report.text, /<skipped message="It was not answered\."/);
+    assert.doesNotMatch(report.text, /<failure/);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 

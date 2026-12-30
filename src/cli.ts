@@ -77,6 +77,7 @@ Your app's real requests
   test [number | "POST /orders" ...]    Send them again, with no database. Names the commit and line behind a changed answer.
         [--no-find] [--strict]          Only compare. Fail also when it asks the database in another way.
         [--budget <seconds>]            How long to look for commits (180). [--format github] marks lines on a pull request.
+        [--format junit]                Write JUnit XML to stdout, one test case per recorded request.
   accept [number | "POST /orders" ...]  The new answers are right: keep them. [--why "…"] says what for.
   blame "POST /orders"                  The answer, with the commit next to every field.
   why "POST /orders" [field]            Which line made it answer that, and why it was the other way.
