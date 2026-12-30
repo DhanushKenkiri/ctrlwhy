@@ -14,7 +14,7 @@ import { play, type Played } from "./run";
 import { FILE, lacking } from "./settings";
 import { findFolder, loadApp, loadTests, type Test } from "./store";
 import { tell, type Story } from "./story";
-import { count, explain, troubleLines, verdict } from "./test";
+import { count, explain, pair, troubleLines, verdict } from "./test";
 import { trouble } from "./trouble";
 import { build } from "./workshop";
 
@@ -70,8 +70,12 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
   line(c.teal("done.\n"));
   line(`${good ? c.teal("✓") : c.coral("✗")} ${c.bold(plural(good, "request"))} in ${rel(res.dir)}${c.dim(res.same ? `, ${plural(res.same, "repeat")} left out` : "")}${c.dim(res.assets ? `, ${plural(res.assets, "file")} (css, js, images) left out` : "")}`);
   const varies = new Map<string, number>();
-  for (const t of res.tests) for (const v of t.r.varies || []) varies.set(v, (varies.get(v) || 0) + 1);
+  const steady = res.steady || [];
+  for (const t of res.tests) if (!t.r.skip) for (const v of t.r.varies || []) if (!steady.some((s) => s.test === t && s.at === v)) varies.set(v, (varies.get(v) || 0) + 1);
   if (varies.size) line(c.dim(`  Different on every run, so not compared: ${[...varies].slice(0, 6).map(([v]) => v).join(", ")}${varies.size > 6 ? ` and ${varies.size - 6} more` : ""}`));
+  for (const s of steady.slice(0, 5)) line(`${c.coral("!")} ${s.test.r.request} ${c.dim("is not compared at")} ${s.at}${c.dim(": every replay gives the same, but not what was recorded.")}\n    ${pair(s.was, s.now)}`);
+  if (steady.length > 5) line(c.dim(`  … and ${steady.length - 5} more`));
+  if (steady.length) line(c.dim("  It may follow from an earlier request that was left out, or from something Ctrl+Why doesn't record yet. Tell us: https://github.com/DhanushKenkiri/ctrlwhy/issues"));
   for (const t of bad.slice(0, 8)) line(`${c.coral("!")} ${t.r.request} ${c.dim("can't be replayed: " + t.r.skip)}`);
   if (bad.length > 8) line(c.dim(`  … and ${bad.length - 8} more`));
   if (res.app.build && !flags.build) line(c.dim(`  It runs from built files, so \`${res.app.build}\` comes before every test. Another command? record --build "…"`));

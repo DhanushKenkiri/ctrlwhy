@@ -3,7 +3,7 @@
 // the app made it up: it has the shape of something random, and it came neither from the request nor from a database.
 // Short ones ("qzKqqr") have no shape. Those are learned by replaying once right after recording: what differs between
 // two runs of the same code was made up. And it has to stay consistent: the id that was inserted is the id that comes back.
-import type { Json, Obj } from "./format";
+import type { Answer, Json, Obj } from "./format";
 
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -319,3 +319,51 @@ function pairUp(was: Json | undefined, now: Json | undefined, out: string[]): st
 }
 
 const join = (at: string, k: string): string => (/^[A-Za-z_$][\w$-]*$/.test(k) ? (at ? `${at}.${k}` : k) : `${at}[${JSON.stringify(k)}]`);
+
+const HEADERS_THAT_FOLLOW = new Set(["date", "connection", "keep-alive", "content-length", "transfer-encoding", "etag", "content-encoding", "x-ctrlwhy-request"]);
+
+/** The answer without what only follows from it, and without what this app never gives the same way twice. */
+export function clean(a: Answer, varies: string[] = []): Answer {
+  const headers: Obj = {};
+  for (const [k, v] of Object.entries(a.headers)) if (!HEADERS_THAT_FOLLOW.has(k)) headers[k] = v;
+  const copy = JSON.parse(JSON.stringify({ status: a.status, headers, body: a.body })) as unknown as Answer;
+  for (const v of varies) drop(copy as unknown as Json, v);
+  return copy;
+}
+
+const stepsOf = (where: string): string[] => [...where.matchAll(/\[(\d+|\*|"(?:[^"\\]|\\.)*")\]|([^.[\]]+)/g)].map((m) => (m[2] !== undefined ? m[2] : m[1].startsWith('"') ? JSON.parse(m[1]) as string : m[1]));
+
+function drop(v: Json, where: string): void {
+  const steps = stepsOf(where);
+  const go = (x: Json, i: number): void => {
+    if (!x || typeof x !== "object") return;
+    const keys = steps[i] === "*" ? Object.keys(x) : [steps[i]];
+    for (const k of keys) {
+      if (i === steps.length - 1) { if (k in x) (x as Obj)[k] = "varies"; } else go((x as Obj)[k], i + 1);
+    }
+  };
+  if (steps.length) go(v, 0);
+}
+
+/** What an answer has at "body.items[0].price". */
+export const valueAt = (a: Answer, where: string): Json | undefined =>
+  stepsOf(where).reduce<Json | undefined>((x, k) => (x && typeof x === "object" ? (x as Obj)[k] : undefined), a as unknown as Json);
+
+/** Nothing of the body is compared any more. */
+export function allVaries(r: { response: Answer; varies?: string[] }): boolean {
+  const left = (v: Json | undefined): boolean => (v && typeof v === "object" ? (Object.values(v) as Json[]).some(left) : v !== undefined && v !== "varies");
+  return r.response.body !== undefined && !left(clean(r.response, r.varies).body);
+}
+
+const TIMED = /(?:^|[-_])(?:ms|millis|seconds|secs|time|took|elapsed|duration|latency|uptime|runtime|age|ago)$|(?:Ms|MS|Millis|Seconds|Secs|Time|Took|Elapsed|Duration|Latency|Uptime|Runtime|Age|Ago)$/;
+const BESIDE = /^headers\b.*(?:rate-?limit|retry-after|x-cache|x-served-by|\bage\b|timing|x-(?:response|runtime|request))/i;
+/**
+ * Two replays gave the same, and it isn't what was recorded. Then it isn't different by itself: the replay lacks something.
+ * How long things took can be alike twice by luck, and headers that count requests follow from which ones were kept.
+ */
+export function tellsNothing(at: string, was: Json | undefined, now: Json | undefined): boolean {
+  const last = stepsOf(at).pop() || "";
+  if (BESIDE.test(at) || (TIMED.test(last) && [was, now].every((v) => v === undefined || /^[\d.]+\s*\w{0,3}$/.test(String(v))))) return true;
+  const words = (v: Json | undefined): string => String(v).replace(/\d+(?:\.\d+)?/g, "0");
+  return typeof was === "string" && typeof now === "string" && /\d\s?(?:ms|µs|s|secs?|seconds?|minutes?)\b/i.test(was) && words(was) === words(now);
+}

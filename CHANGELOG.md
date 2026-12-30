@@ -14,6 +14,11 @@
   with SQLite. It is recorded now: if your app uses it, record once more. A request that calls `db.serialize()` says that it
   can't be replayed, instead of passing with an empty copy. And an error of better-sqlite3 without a code, such as "Too few
   parameter values were provided", keeps its own message. Found by [@sergio12S](https://github.com/sergio12S) (#46).
+- **Nothing is left out in silence.** When every replay gives the same answer, but not the recorded one, `record` names the
+  field and both values. It used to count as "different on every run". A request with nothing left to compare says that it
+  can't be replayed, instead of passing.
+- A request that fails once while the app starts ("503, under pressure") is tried again before `record` gives up on it, and
+  an app with several servers can be tested on other ports than the ones it was recorded on.
 
 ## 0.7.0 (2026-12-29)
 

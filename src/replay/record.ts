@@ -8,10 +8,10 @@ import { buildFor } from "./direct";
 import type { App, Call, Json, Recording } from "./format";
 import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
-import { durations, faceless, madeUp } from "./same";
+import { allVaries, durations, faceless, madeUp, tellsNothing, valueAt } from "./same";
 import { play, start, Tail, type Note } from "./run";
 import { envFiles, FILE, settingsOf, standIn } from "./settings";
-import { verdict } from "./test";
+import { pair, verdict } from "./test";
 import { build } from "./workshop";
 import { FOLDER, loadApp, loadTests, save, saveApp, saveTest, type Test } from "./store";
 
@@ -28,7 +28,9 @@ export interface RecordOptions {
   onAway?: () => void;            // now without the .env
 }
 
-export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; needs?: Need[]; failed?: { why: string; output: string } }
+export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; failed?: { why: string; output: string } }
+/** Not as recorded, but the same in every replay. */
+export interface Steady { test: Test; at: string; was: Json | undefined; now: Json | undefined }
 /** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. */
 export interface Need { name: string; tests: Test[] }
 
@@ -153,7 +155,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     needs = await away(o.cwd, dir, app, tests, checked.results, real, envFiles(o.cwd, app, mode || "development"), JSON.stringify([app.services, boot, tests.map((t) => t.r)]));
   }
   if (app.env) saveApp(dir, app);
-  return { ...base, tests, results: checked.results, needs };
+  return { ...base, tests, results: checked.results, steady: checked.steady.filter((s) => !s.test.r.skip), needs };
 }
 
 /** Keeps the settings from .env, with stand-ins for the secrets, and finds out by running it which of them won't do. */
@@ -194,23 +196,34 @@ async function away(cwd: string, dir: string, app: App, tests: Test[], results: 
  * can't be repeated says so instead of failing later. `maybe`: calls that seem to come from an earlier request, and the one that
  * was open at that moment.
  */
-export async function settle(cwd: string, dir: string, app: App, tests: Test[], maybe = new Map<Call, Recording>()): Promise<{ results: Map<number, Result>; failed?: { why: string; output: string } }> {
+export async function settle(cwd: string, dir: string, app: App, tests: Test[], maybe = new Map<Call, Recording>()): Promise<{ results: Map<number, Result>; steady: Steady[]; failed?: { why: string; output: string } }> {
   // Built again, because a build makes things up as well, such as the build id in every page of a Next.js app.
   if (app.build) {
     const b = await build(app.build, cwd);
-    if (b.code) return { results: new Map(), failed: { why: `The build failed: ${app.build}`, output: b.output } };
+    if (b.code) return { results: new Map(), steady: [], failed: { why: `The build failed: ${app.build}`, output: b.output } };
   }
   const LAST = 8, turns = new Map<number, number>();
+  // Went wrong in an earlier round. Once can be an accident: a server that says "too busy" while it is still starting.
+  const failed = new Set<number>();
+  const steady: Steady[] = [];
+  let once: Steady[] = [];            // left out since the last round: does it come out like that again?
   for (const t of tests) {
     const long = t.r.varies || t.r.skip ? [] : durations(t.r);
     if (long.length) { t.r.varies = long; saveTest(dir, t); }
   }
   for (let round = 0; ; round++) {
     const p = await play(cwd, dir, app);
-    if (!p.ok && !p.results.size) return { results: p.results, failed: { why: p.why!, output: p.output } };
+    if (!p.ok && !p.results.size) return { results: p.results, steady, failed: { why: p.why!, output: p.output } };
     // What goes wrong after a request that is still being learned may only follow from that one, such as a session that
     // wasn't recognised. So it gets another chance, and nothing is learned from what comes after a request that failed.
     let again = false, broken = false;
+    for (const s of once) {
+      const answer = p.results.get(s.test.n)?.answer;
+      if (answer && JSON.stringify(valueAt(answer, s.at)) === JSON.stringify(s.now) && !tellsNothing(s.at, s.was, s.now)) steady.push(s);
+    }
+    once = [];
+    // Nothing of its answer is left to compare, and that is not because it is random.
+    for (const s of steady) if (!s.test.r.skip && allVaries(s.test.r)) { s.test.r.skip = `Every replay gives the same answer, but not the recorded one: ${s.at}   ${pair(s.was, s.now)}`; saveTest(dir, s.test); }
     // One of those was asked by the request that was open. Then this driver mixes them up, and the others belong there as well.
     // One that its own request no longer asks is only moved itself: the rest may be right.
     const face = (v: Json | undefined): string => JSON.stringify(faceless(v)), move = new Set<Call>();
@@ -242,7 +255,11 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[], 
         : res.seen.unknown.length ? `It asked ${res.seen.unknown[0].to} for something that was not recorded: ${oneLine(res.seen.unknown[0].ask)}`
         : res.differs.some((d) => d.at === "status") ? `It answered ${res.answer.status} instead of ${r.response.status} when replayed.${res.trouble ? ` ${res.trouble.message}` : ""}` : "";
       const turn = turns.get(t.n) || 0;
-      if (why || !res) { if (!again || round >= LAST) r.skip = why; broken = true; }
+      if (why || !res) {
+        if (round >= LAST || (!again && failed.has(t.n))) r.skip = why;
+        else if (!failed.has(t.n)) { failed.add(t.n); again = true; }
+        broken = true;
+      }
       else if (broken && round < LAST) continue;
       else if (res.differs.length || res.seen.changed.length || (turn < 3 && res.seen.missing.length)) {
         turns.set(t.n, turn + 1);
@@ -250,6 +267,7 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[], 
         if (turn === 0) for (const d of [...res.differs, ...res.seen.changed.flatMap((c) => c.differs)]) if (typeof d.was === "string" && typeof d.now === "string") for (const m of madeUp(d.was, d.now)) made.add(m);
         if (made.size > (r.made?.length || 0)) r.made = [...made];
         else if (turn < 3) {
+          for (const d of res.differs) if (!r.varies?.includes(d.at)) once.push({ test: t, at: d.at, was: valueAt(r.response, d.at), now: valueAt(res.answer!, d.at) });
           if (res.differs.length) r.varies = [...new Set([...(r.varies || []), ...res.differs.map((d) => d.at)])];
           for (const c of res.seen.changed) { const call = r.calls[c.at!]; call.varies = [...new Set([...(call.varies || []), ...c.differs.map((d) => d.at)])]; }
           // A connection that was opened during this request sets itself up in its calls. It won't happen every time.
@@ -258,7 +276,7 @@ export async function settle(cwd: string, dir: string, app: App, tests: Test[], 
       }
       if (JSON.stringify([r.varies, r.made, r.skip, r.calls.length, r.calls.map((c) => c.varies)]) !== before) { saveTest(dir, t); again = true; }
     }
-    if (!again || round >= LAST) return { results: p.results };
+    if (!again || round >= LAST) return { results: p.results, steady };
   }
 }
 

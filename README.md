@@ -172,7 +172,7 @@ No database service in the workflow, and usually no secrets: `record` keeps the 
 password and key, and checks that the requests replay with them. If one needs the real value, it tells you which. The line that
 changed an answer is marked on the pull request, with the reason it was that way.
 
-For Jenkins, GitLab or Buildkite, save the JUnit report with `npx ctrlwhy test --format junit > results.xml`.
+For Jenkins, GitLab or Buildkite, save the JUnit report with `npx ctrlwhy test --format junit > results.xml` (from 0.7.1).
 Each selected request gets its own test case. A failure includes the difference and, when found, the commit and line
 that caused it. The exit code stays the same as for `ctrlwhy test`.
 

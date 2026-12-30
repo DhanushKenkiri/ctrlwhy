@@ -9,7 +9,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { packBody, unpackBody, type Answer, type App, type Call, type Json, type Obj, type Recording } from "./format";
 import { Finder, given, setsUp, type Asked, type Seen } from "./find";
-import { Pairs, Same, type Difference } from "./same";
+import { clean, Pairs, Same, type Difference } from "./same";
 import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
 import { notTheApp, watchNames } from "./names";
@@ -487,6 +487,12 @@ let clock = 0;
 const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
 const LIMIT = Number(process.env.CTRLWHY_LIMIT) || 10_000;
 
+/** The server that got this request. With other ports today than then, the servers still open in the same order. */
+function doorOf(port: number | undefined): { port: number; secure: boolean } {
+  const gone = app.ports.filter((p) => !open.has(p)), fresh = [...open].filter(([p]) => !app.ports.includes(p));
+  return open.get(port!) || fresh[gone.indexOf(port!)]?.[1] || [...open.values()][0];
+}
+
 async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
   const began = realNow(), at = Date.parse(r.at), ahead = Math.max(0, clock - at);
   // Both started at the same moment, so a time they wrote down can only be as far apart as they took, and a rounded second.
@@ -495,7 +501,7 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
   said = "";
   current = { n, at: began, shift: at + ahead - began, finder };
   const [method, url] = r.request.split(/ ([\s\S]*)/);
-  const door = open.get(r.port!) || [...open.values()][0];
+  const door = doorOf(r.port);
   const body = unpackBody(pairs.deep(r.body));
   const headers = { ...(pairs.deep(r.headers) as nodeHttp.OutgoingHttpHeaders), [HEADER]: String(n), connection: "close", ...(body.length || r.body !== undefined ? { "content-length": String(body.length) } : {}) };
   let answer: Answer | null = null, error: string | undefined, code: number | undefined;
@@ -525,34 +531,12 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
   clock = realNow() + current.shift;
   current.done = true;
   const was = clean(r.response, r.varies), now = answer ? clean(answer, r.varies) : null;
-  const differs = now ? same.compare(was as unknown as Json, now as unknown as Json) : [];
+  // What varies can also be there at one time and not at the other.
+  const differs = now ? same.compare(was as unknown as Json, now as unknown as Json).filter((d) => !r.varies?.includes(d.at)) : [];
   current = null;
   const seen = finder.finish();
   const keep = answer && (differs.length || seen.changed.length) ? { answer: pairs.deep(answer as unknown as Json, "toWas") as unknown as Answer, asks: seen.changed.map((c) => pairs.deep(c.now as unknown as Json, "toWas") as unknown as Asked) } : undefined;
   return { t: "result", n, answer, differs, seen, ms: realNow() - began, error, keep, said: said && (error || answer!.status >= 400 || differs.length) ? said : undefined };
-}
-
-const HEADERS_THAT_FOLLOW = new Set(["date", "connection", "keep-alive", "content-length", "transfer-encoding", "etag", "content-encoding", "x-ctrlwhy-request"]);
-
-/** The answer without what only follows from it, and without what this app never gives the same way twice. */
-function clean(a: Answer, varies: string[] = []): Answer {
-  const headers: Obj = {};
-  for (const [k, v] of Object.entries(a.headers)) if (!HEADERS_THAT_FOLLOW.has(k)) headers[k] = v;
-  const copy = JSON.parse(JSON.stringify({ status: a.status, headers, body: a.body })) as unknown as Answer;
-  for (const v of varies) drop(copy as unknown as Json, v);
-  return copy;
-}
-
-function drop(v: Json, where: string): void {
-  const steps = [...where.matchAll(/\[(\d+|\*|"(?:[^"\\]|\\.)*")\]|([^.[\]]+)/g)].map((m) => (m[2] !== undefined ? m[2] : m[1].startsWith('"') ? JSON.parse(m[1]) as string : m[1]));
-  const go = (x: Json, i: number): void => {
-    if (!x || typeof x !== "object") return;
-    const keys = steps[i] === "*" ? Object.keys(x) : [steps[i]];
-    for (const k of keys) {
-      if (i === steps.length - 1) { if (k in x) (x as Obj)[k] = "varies"; } else go((x as Obj)[k], i + 1);
-    }
-  };
-  if (steps.length) go(v, 0);
 }
 
 // ---------------------------------------------------------------- start

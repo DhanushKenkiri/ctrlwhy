@@ -493,6 +493,55 @@ function database(reply) {
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({ port: server.address().port, close: () => new Promise((done) => { server.close(done); server.closeAllConnections?.(); }) })));
 }
 
+describe("an app that isn't quite as it was", () => {
+  const free = () => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+  it("may turn a request away once while it starts, and may open its servers on other ports", async () => {
+    const dir = tempDir("ports");
+    fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), fs = require("node:fs"), json = { "content-type": "application/json" };
+http.createServer((q, r) => { const busy = process.env.CTRLWHY_HOOK === "replay" && !fs.existsSync("tried"); if (busy) fs.writeFileSync("tried", ""); r.writeHead(busy ? 503 : 200, json); r.end('{"shop":1}'); }).listen(process.env.SHOP);
+http.createServer((q, r) => { r.writeHead(q.url === "/health" ? 200 : 404, json); r.end('{"up":true}'); }).listen(process.env.ADMIN);
+`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (const u of [process.env.SHOP + "/", process.env.ADMIN + "/health"]) await (await fetch("http://127.0.0.1:" + u)).text();\n`);
+    const go = async (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", windowsHide: true, env: { ...process.env, SHOP: String(await free()), ADMIN: String(await free()), NO_COLOR: "1", CTRLWHY_GITHUB: "off" } }); return { code: r.status, out: r.stdout + r.stderr }; };
+    const r = await go("record", "--with", "node traffic.mjs", "node", "app.js");
+    assert.match(r.out, /✓ 2 requests in \.ctrlwhy\n/, r.out);
+    assert.doesNotMatch(r.out, /can't be replayed/, r.out);
+    const t = await go("test");
+    assert.match(t.out, /✓ 2 requests: 2 the same/, t.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
+describe("an answer that every replay gets wrong", () => {
+  it("is not taken for one that is different every time", async () => {
+    const dir = tempDir("steady");
+    // Two of the three /hello are the same and left out, so the counter ends lower. In a replay that is no accident.
+    fs.writeFileSync(path.join(dir, "app.js"), `let hits = 0;
+const routes = { "/hello": () => { hits++; return { hello: "you" }; }, "/count": () => ({ name: "counter", hits }), "/only": () => ({ hits }), "/random": () => ({ n: Math.random(), at: "x" }), "/items": () => (globalThis.asked = !globalThis.asked, { items: [1, 2].slice(0, hits - 1), left: "x" }) };
+require("node:http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(routes[q.url]())); }).listen(process.env.PORT);
+`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (const u of ["/hello", "/hello", "/hello", "/count", "/only", "/random", "/items"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\n`);
+    const PORT = String(await new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); }));
+    const go = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", windowsHide: true, env: { ...process.env, PORT, NO_COLOR: "1", CTRLWHY_GITHUB: "off" } }); return { code: r.status, out: r.stdout + r.stderr }; };
+    const r = go("record", "--with", "node traffic.mjs", "node", "app.js");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Different on every run, so not compared: body\.n\n/, r.out);
+    assert.match(r.out, /! GET \/count is not compared at body\.hits: every replay gives the same, but not what was recorded\.\n\s+3 {2}→ {2}1/, r.out);
+    assert.match(r.out, /! GET \/items is not compared at body\.items\[0\]/, r.out);
+    assert.match(r.out, /! GET \/only can't be replayed: Every replay gives the same answer, but not the recorded one: body\.hits/, r.out);
+    // A value that is there in the recording and never in a replay used to fail right after recording.
+    const t = go("test");
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /✓ 5 requests: 4 the same, 1 skipped/, t.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("leaves out how long things took, and headers that count", () => {
+    for (const [at, was, now] of [["body.tookMs", 12, 0], ["body.uptime", 9, 1], ["body.text", "done in 12 ms", "done in 0 ms"], ["headers.x-ratelimit-remaining", "97", "99"], ["headers.x-cache", "HIT", "MISS"]]) assert.equal(R.tellsNothing(at, was, now), true, at);
+    for (const [at, was, now] of [["body.items", 3, 0], ["body.pages", 3, 0], ["body.$text", "3 messages", "0 messages"], ["body.csv", "name,price", ""], ["headers.location", "/a", "/b"], ["body.time", "today", "never at all"]]) assert.equal(R.tellsNothing(at, was, now), false, at);
+  });
+});
+
 describe("work that goes on after the answer", () => {
   it("belongs to the request that started it, and one that brings the app down doesn't take the others with it", async () => {
     const dir = tempDir("later"), { spawn } = await import("node:child_process");
