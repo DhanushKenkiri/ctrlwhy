@@ -67,6 +67,12 @@ const REJECTED_ES = /\b(?:en vez de|en lugar de|en favor de|(?:una|la|otra|algun
 
 const CONSTRAINT_ES = /\b(?:no olvides|ten en cuenta|tener en cuenta|ten cuidado|hay que|no se debe|no se deben|se debe|se deben|se requiere|nunca (?:uses|use|llames|llame|ejecutes|ejecute|agregues|agregue|cambies|cambie)|siempre (?:usa|use|mantén|mantener|llama|llame)|solo (?:usa|use|llama|llame|ejecuta)|importante|advertencia|ojo con|prohibido|sin excepción|debe(?:n)? (?:usar|usarse|mantener|mantenerse|llamar|llamarse|ejecutar|ejecutarse))(?![a-záéíóúñü])/i;
 
+// Portuguese shares "porque" and "para evitar" with Spanish. Match "não" with
+// instruction forms so descriptions such as "não usamos" stay unclassified.
+const WHY_PT = /\b(?:porque|já que|visto que|uma vez que|por causa d(?:e|[ao]s?)|devido (?:a|aos?|às?)|a fim de|para (?:evitar|corrigir|reduzir|melhorar|garantir|manter|que não))(?![a-zà-ÿ])/i;
+const REJECTED_PT = /\b(?:em vez|ao invés) d(?:e|[ao]s?)(?![a-zà-ÿ])/i;
+const CONSTRAINT_PT = /\b(?:não|nunca) (?:(?:use|utilize|altere|remova|apague|exclua|mude|adicione|chame|execute|modifique|renomeie|faça|esqueça)[ms]?|usar|alterar|remover|apagar|excluir|adicionar|chamar|executar|modificar|renomear)(?![a-zà-ÿ])/i;
+
 // Chinese cues have no \b: Chinese characters are not word characters in JavaScript, so a boundary never
 // matches next to them. They are also phrases rather than single characters that occur in unrelated words.
 const WHY_ZH = /(?:因为|由于|为了避免|以避免|以便)/;
@@ -86,18 +92,18 @@ const WHY_DE = /\bweil\b|(?:^|,\s+)damit\s+(?!(?:ist|sind|war|waren|wird|werden|
 const REJECTED_DE = /\b(?:an)?statt\s+(?!(?:und|oder|wenn)\b)\S/i;
 const CONSTRAINT_DE = /\b(?:bitte (?:[^.!?,;]{1,60} )?)?nicht (?:[^.!?,;]{1,80} )?(?:ändern|löschen|entfernen|verwenden|aufrufen|speichern|überschreiben|umbenennen)\b/i;
 
-const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_ZH.source}|${WHY_FR.source}|${WHY_DE.source}`, "i");
-const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_ZH.source}|${REJECTED_FR.source}|${REJECTED_DE.source}`, "i");
-const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_ZH.source}|${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}`, "i");
+const WHY = new RegExp(`${WHY_EN.source}|${WHY_ES.source}|${WHY_PT.source}|${WHY_ZH.source}|${WHY_FR.source}|${WHY_DE.source}`, "i");
+const REJECTED = new RegExp(`${REJECTED_EN.source}|${REJECTED_ES.source}|${REJECTED_PT.source}|${REJECTED_ZH.source}|${REJECTED_FR.source}|${REJECTED_DE.source}`, "i");
+const CONSTRAINT = new RegExp(`${CONSTRAINT_EN.source}|${CONSTRAINT_ES.source}|${CONSTRAINT_PT.source}|${CONSTRAINT_ZH.source}|${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}`, "i");
 
 // What a sentence outside a "Notes" or "Caveats" section has to say to count as something asked of later changes. Stricter
 // than CONSTRAINT: "removed an unnecessary require", "is never called" and "deprecated" describe this change or the
 // code, and showing them as instructions would be wrong.
 const VERB = String.raw`(?!\w+(?:s|ed|ing)\b)[a-z][\w-]*`;
-const ASKS_AT_START = new RegExp(`^(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}|${CONSTRAINT_ZH.source})|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
+const ASKS_AT_START = new RegExp(`^(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}|${CONSTRAINT_PT.source}|${CONSTRAINT_ZH.source})|` + String.raw`^(?:(?:please|also|so|but|and|note(?: that)?|important|warning|nb|caution)[\s:,!]+)*(?:(?:do not|don'?t|never|always) ${VERB}|must(?: not)? |` +
   String.raw`make sure|be (?:very )?careful|beware|watch out|only (?:use|call|run|ever)\b|keep\b.*\b(?:until|unless|even if|in sync)\b|` +
   String.raw`(?:nunca use|(?:no|nunca) (?:agregues|añadas|uses|llames|llame|ejecutes|ejecute|cambies|cambie|modifiques|modifique|borres|borre|elimines|elimine|quites|quite|toques|toque))\b|ten en cuenta\b|no olvides\b|hay que \w+|siempre (?:usa|use|mantén|llama)\b)`, "i");
-const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source})|` + String.raw`[;:,\u2013\u2014-]\s+(?:(?:so|and|but|please) )?(?:(?:do not|don'?t|never|always) ${VERB}|make sure\b|be careful\b)|\bplease (?:do not|don'?t|never|always|keep|make sure)\b|` +
+const ASKS = new RegExp(String.raw`[;:,\u2013\u2014-]\s+(?:${CONSTRAINT_FR.source}|${CONSTRAINT_DE.source}|${CONSTRAINT_PT.source})|` + String.raw`[;:,\u2013\u2014-]\s+(?:(?:so|and|but|please) )?(?:(?:do not|don'?t|never|always) ${VERB}|make sure\b|be careful\b)|\bplease (?:do not|don'?t|never|always|keep|make sure)\b|` +
   String.raw`\bmust(?: not| never| always)? (?!have\b|had\b)\w+|\bmustn'?t\b|\b(?:should (?:not|never|always)|shouldn'?t) (?!have\b|be (?:a |an |any )?(?:problem|issue|needed|necessary|possible))\w+|` +
   String.raw`\b(?:you|callers?|consumers?|developers?|maintainers?|contributors?|anyone|everyone|(?:future|later|new|any|all|every) [\w-]+)\b[^.]{0,40}\b(?:should|needs? to|ha(?:s|ve) to)\b|` +
   String.raw`\bif (?:you|anyone|someone|we) (?:ever )?(?:change|remove|add|touch|update|edit|rename|move|bump|upgrade|reintroduce|re-?enable)\b|` +
