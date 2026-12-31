@@ -8,10 +8,12 @@ import type { Asked } from "./find";
 import type { Answer, App, Call, Json, Obj } from "./format";
 import type { Result } from "./hook";
 import { fill, startable, withoutLost } from "./settings";
+import { TWICE } from "./next";
 import { trouble } from "./trouble";
 
 export type Note =
   | { t: "listening"; port: number }
+  | { t: "busy"; port: number }
   | { t: "service"; host: string; is: string }
   | { t: "hello"; host: string; is: string; info: Json }
   | { t: "refused"; host: string; code: string }
@@ -111,11 +113,12 @@ export interface Played {
   results: Map<number, Result>;
   ok: boolean;          // the app started and every request was tried
   why?: string;         // why not
+  twice?: boolean;      // because it is running already
   output: string;
   ms: number;
 }
 
-interface PlayOptions { env?: Record<string, string | undefined>; hide?: string[]; last?: number; only?: number[]; patience?: number; each?: (r: Result) => void }
+export interface PlayOptions { env?: Record<string, string | undefined>; hide?: string[]; last?: number; only?: number[]; patience?: number; each?: (r: Result) => void }
 
 /** Starts the app on nothing but the recording and sends it every recorded request, in order. */
 export async function play(cwd: string, dir: string, app: App, o: PlayOptions = {}): Promise<Played> {
@@ -123,6 +126,7 @@ export async function play(cwd: string, dir: string, app: App, o: PlayOptions = 
   const fatal = new Map<number, Result>();
   for (;;) {
     const p = await playOnce(cwd, dir, app, o, [...fatal.keys()]);
+    if (TWICE.test(p.output)) return { ...p, results: new Map(), ok: false, twice: true, why: "`next dev` is already running in this folder, and Next.js allows only one. Stop it and try again." };
     if (p.died === undefined || fatal.size >= 5) { fatal.forEach((r, n) => p.results.set(n, r)); return p; }
     const answered = p.results.get(p.died);
     if (answered) { fatal.set(p.died, answered); continue; }

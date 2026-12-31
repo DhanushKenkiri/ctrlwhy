@@ -2,6 +2,23 @@
 
 ## Next
 
+- **Monorepos.** `ctrlwhy record npm start -w api` works, and so do `pnpm --filter`, `yarn workspace`, `turbo run … --filter` and
+  a script at the top that passes it on. The recording goes into the app's own folder. If the app uses other packages of the
+  repository as built files, those are built again for every commit. Before, a change in such a package went unnoticed: the
+  old commit was tried with today's build of it.
+- **`next dev`** can be recorded and tested, also while your own `next dev` is running: the test then gets a copy of your folder.
+- **The comment above the line** is quoted when it says why the line was that way. It used to say "Nobody wrote down a reason"
+  with the reason right there.
+- **Fixed: changes that passed as random.** A word next to something random (`summer-Offer24` → `winter-Offer25`, `card__x7Kd9Q__big`
+  → `card__x7Kd9Q__small`), a version (`jquery-3.6.0.min.js` → `jquery-3.7.1.min.js`) and a date in a path could count as made up,
+  and the test passed. They count as changes now. If a test fails after the update because of this, look at it: it may have been
+  different for a while.
+- Scripts and style sheets that a build tool named after their contents are recognised under their new name, so a changed script
+  no longer changes every page.
+- An answer that contains the folder the app runs in no longer keeps the commit from being found.
+- Builds run without starting npm for every step, which saves up to a few seconds per commit. And pnpm no longer installs
+  anything while an old commit is tried.
+- "Port 3000 is already taken" is said as such. It used to be "The app stopped before it was ready".
 - **Python.** `ctrlwhy packages` also lists the packages a project took out of a `requirements.txt` and later put back.
   Thanks to [@stefanraito](https://github.com/stefanraito) (#39).
 - **Chinese.** Reasons, rejected options and instructions written in Chinese are found: "因为", "而不是", "不要" and more.

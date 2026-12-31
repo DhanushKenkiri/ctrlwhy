@@ -5,9 +5,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { git } from "../core/git";
-import { direct } from "./direct";
+import { direct, steps } from "./direct";
 import type { App } from "./format";
-import { play, stopTree, type Played } from "./run";
+import { play, stopTree, type Played, type PlayOptions } from "./run";
 import { fill } from "./settings";
 
 const OUTPUT = /^(?:node_modules|dist|build|out|lib-cov|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.cache|\.parcel-cache|\.vite|\.git|\.venv|venv|__pycache__|logs?|tmp|temp|uploads?|\.idea|\.vscode|\.ctrlwhy)$/i;
@@ -23,7 +23,7 @@ export class Workshop {
   private onSignal = (): void => process.exit(130);
   private extra = new Set<string>();
   runs = 0;
-  private constructor(readonly root: string, readonly sub: string, readonly dir: string, readonly app: App, private inside: boolean) {
+  private constructor(readonly root: string, readonly sub: string, readonly dir: string, readonly app: App, readonly inside: boolean) {
     if (inside) fs.mkdirSync(path.join(root, ".git", "ctrlwhy"), { recursive: true });
     this.base = fs.realpathSync(fs.mkdtempSync(path.join(inside ? path.join(root, ".git", "ctrlwhy") : os.tmpdir(), "ctrlwhy-")));
     this.tree = path.join(this.base, path.basename(root));
@@ -68,7 +68,7 @@ export class Workshop {
     let room = 50 * 1024 * 1024;
     for (const f of [...ignored, ...loose]) {
       const from = path.join(this.root, f), to = path.join(this.tree, f), name = path.basename(f);
-      if (name === "node_modules") { if (!this.inside || path.dirname(from) !== this.root) this.link(from, to); continue; }
+      if (name === "node_modules") { this.link(from, to, this.inside && path.dirname(from) === this.root); continue; }
       if (OUTPUT.test(name) || LEAVE.test(name) || f.split("/").some((p) => p === "node_modules")) continue;
       try {
         const size = weigh(from, room);
@@ -85,18 +85,21 @@ export class Workshop {
     }
   }
 
-  private link(from: string, to: string): void {
+  /** `found`: Node finds these packages without a link, all but the project's own ones: it would find today's. */
+  private link(from: string, to: string, found = false): void {
     if (!fs.existsSync(path.dirname(to)) || fs.existsSync(to)) return;
     const inside = (p: string): string | null => {
       try { const r = path.relative(this.root, fs.realpathSync(p)); return r.startsWith("..") || path.isAbsolute(r) || r.split(path.sep).includes("node_modules") ? null : r; } catch { return null; }
     };
     const names = fs.readdirSync(from).flatMap((n) => (n.startsWith("@") ? fs.readdirSync(path.join(from, n)).map((m) => path.join(n, m)) : [n]));
     const own = new Map(names.map((n) => [n, isLink(path.join(from, n)) ? inside(path.join(from, n)) : null]));
-    const generated = names.filter((n) => n === ".prisma" || n === path.join("@prisma", "client"));
+    if (found) for (const n of names) if (!own.get(n)) own.delete(n);
+    if (found && !own.size) return;
+    const generated = found ? [] : names.filter((n) => n === ".prisma" || n === path.join("@prisma", "client"));
     if (!generated.length && ![...own.values()].some(Boolean)) { this.join(from, to); return; }
     // Workspace packages point back into the project: here they must point into the copy.
     fs.mkdirSync(to);
-    for (const n of names) {
+    for (const n of found ? own.keys() : names) {
       const target = own.get(n) ? path.join(this.tree, own.get(n)!) : path.join(from, n);
       fs.mkdirSync(path.dirname(path.join(to, n)), { recursive: true });
       if (generated.includes(n)) fs.cpSync(path.join(from, n), path.join(to, n), { recursive: true, dereference: true });
@@ -105,7 +108,8 @@ export class Workshop {
   }
 
   private join(from: string, to: string): void {
-    fs.symlinkSync(from, to, "junction");
+    // pnpm's packages are links already, and Turbopack doesn't follow a link to a link.
+    fs.symlinkSync(isLink(from) ? fs.realpathSync(from) : from, to, "junction");
     this.links.push(to);
   }
 
@@ -116,6 +120,19 @@ export class Workshop {
     await this.git(["checkout", "--detach", "--force", "--quiet", sha]);
     // Next.js takes the nearest lock file for the top of the project, and the packages lie above this copy.
     if (this.inside) for (const f of fs.readdirSync(this.tree)) if (LOCKS.test(f)) fs.rmSync(path.join(this.tree, f));
+    if (this.inside) this.noDeclarations();
+  }
+
+  /**
+   * TypeScript looks past every link in a folder called .git, and then can't name the types it would write to .d.ts files. Nobody
+   * reads those here, but `next build` stops at the error.
+   */
+  private noDeclarations(): void {
+    const f = path.join(this.cwd, "tsconfig.json");
+    if (!fs.existsSync(f)) return;
+    const text = fs.readFileSync(f, "utf8").replace(/^(\s*)"(?:declaration|declarationMap|composite)"\s*:\s*true\s*,?/gm, "$1"), off = '"declaration": false, "declarationMap": false, "composite": false';
+    const at = text.match(/"compilerOptions"\s*:\s*\{(\s*\})?/);
+    fs.writeFileSync(f, at ? text.replace(at[0], () => `"compilerOptions": { ${off}${at[1] ? " }" : ","}`) : text.replace("{", () => `{ "compilerOptions": { ${off} },`));
   }
 
   write(file: string, content: Buffer | null): void {
@@ -124,15 +141,32 @@ export class Workshop {
     if (content === null) { fs.rmSync(to, { force: true }); return; }
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.writeFileSync(to, content);
+    if (this.inside && to === path.join(this.cwd, "tsconfig.json")) this.noDeclarations();
+  }
+
+  /** Before it runs a script, pnpm installs what it thinks is missing. Here that would go through the links into your node_modules. */
+  private get still(): Record<string, string> {
+    return fs.existsSync(path.join(this.root, "pnpm-lock.yaml")) ? { npm_config_verify_deps_before_run: "false", pnpm_config_verify_deps_before_run: "false" } : {};
   }
 
   async run(only?: number[], last?: number): Promise<Played> {
     this.runs++;
     if (this.app.build) {
-      const b = await build(this.app.build, this.cwd, this.app);
+      const b = await build(this.app.build, this.cwd, this.app, this.still);
+      if (b.code && process.env.CTRLWHY_DEBUG) console.error(b.output);
       if (b.code) return { results: new Map(), ok: false, why: `The build failed (${this.app.build}).`, output: b.output, ms: 0 };
     }
-    return play(this.cwd, this.dir, this.app, { only, last, patience: 30_000 });
+    return this.play({ only, last, patience: 30_000 });
+  }
+
+  play(o: PlayOptions): Promise<Played> { return play(this.cwd, this.dir, this.app, { ...o, env: { ...this.still, CTRLWHY_COPY: JSON.stringify(this.names()) } }); }
+
+  /** What this copy is called in an answer, and what the project itself is called there. */
+  private names(): Array<[string, string]> {
+    const both = (a: string, b: string): Array<[string, string]> => [[a, b], [a.replace(/\\/g, "/"), b.replace(/\\/g, "/")], [a.replace(/\\/g, "\\\\"), b.replace(/\\/g, "\\\\")], [encodeURIComponent(a), encodeURIComponent(b)]];
+    const list = both(this.tree, this.root), rel = path.relative(this.root, this.tree).replace(/\\/g, "/");
+    if (this.inside) list.push([`${rel}/`, ""], [`${rel.replace(/[^\w-]/g, "_")}_`, ""]);
+    return list.filter(([a], i) => list.findIndex(([x]) => x === a) === i);
   }
 
   async close(): Promise<void> {
@@ -161,9 +195,21 @@ function weigh(p: string, max: number): number {
   return n;
 }
 
-export function build(command: string, cwd: string, app?: App): Promise<{ code: number; output: string }> {
+export async function build(command: string, cwd: string, app?: App, more: Record<string, string> = {}): Promise<{ code: number; output: string }> {
+  const env = { ...process.env, ...(app ? fill(cwd, app) : {}), ...more }, list = steps(command, cwd);
+  let ok = Boolean(list), output = "";
+  for (const s of list || []) {
+    const r = await shell(s.script, s.cwd, { ...env, ...s.env });
+    output += r.output;
+    if (r.code) { ok = false; break; }
+  }
+  // Only what npm itself says about it counts as a failed build.
+  return ok ? { code: 0, output } : shell(command, cwd, env);
+}
+
+function shell(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number; output: string }> {
   return new Promise((ok) => {
-    const p = spawn(command, { cwd, env: { ...process.env, ...(app ? fill(cwd, app) : {}) }, shell: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+    const p = spawn(command, { cwd, env, shell: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     let output = "";
     const keep = (b: Buffer): void => { output = (output + b.toString("utf8")).slice(-8000); };
     p.stdout.on("data", keep); p.stderr.on("data", keep);

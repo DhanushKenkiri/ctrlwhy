@@ -143,11 +143,12 @@ Tested by recording real apps, switching off their databases, and replaying:
 | **Databases** | PostgreSQL, MySQL, MariaDB, MongoDB (also `mongodb+srv`), Redis, SQLite. With TLS or without |
 | **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, sqlite3, node:sqlite |
 | **ORMs** | Prisma 4, 6 and 7, TypeORM, Sequelize, Drizzle, Knex |
-| **Frameworks** | Express, Fastify, NestJS, Next.js (production build), Hono, Koa |
+| **Frameworks** | Express, Fastify, NestJS, Next.js (`next start`, and from 0.7.1 `next dev`), Hono, Koa |
+| **Monorepos** | npm, pnpm and yarn workspaces, and Turborepo (from 0.7.1) |
 | **Other services** | HTTP APIs through fetch, undici, axios or node:http, and DNS |
 | **Node** | 18 and later. JavaScript or TypeScript, ESM or CommonJS |
 
-Not yet: gRPC, HTTP/2 calls to other services, WebSockets, Kafka, and `next dev`. If your app uses one of them, `record`
+Not yet: gRPC, HTTP/2 calls to other services, WebSockets and Kafka. If your app uses one of them, `record`
 says so instead of failing later. [Tell us what you need](https://github.com/DhanushKenkiri/ctrlwhy/issues).
 
 ## In CI
@@ -197,6 +198,11 @@ what changed an answer.
   answer could be in several skipped ones, all of them are named.
 - **It can't always blame a commit.** When the old code gives the new answer too, it says so, and shows what else moved:
   packages, the Node version, files that git doesn't track.
+- **In a monorepo,** start the app the way you always do, such as `ctrlwhy record npm start -w api` or
+  `pnpm --filter api start`. The recording goes into the folder of that app. Shared packages that are used as built files are
+  built again for every commit, so a change in one of them is found too. From 0.7.1.
+- **Comments count.** When no commit says why a line was the way it was, the comment above it often does. It is quoted as it
+  was before the change. From 0.7.1.
 - **Your folder is left alone.** Older commits run in a private copy that is deleted afterwards.
 - **No telemetry.** The only thing it reads from the internet is your own pull requests, for the reason, if you have a GitHub
   or GitLab token. `--no-github` turns that off.

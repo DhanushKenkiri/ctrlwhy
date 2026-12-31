@@ -14,6 +14,19 @@ export function findFolder(cwd: string): string | null {
   }
 }
 
+/** From the top of a repository with several apps: the folders with recordings further down. */
+export function foldersBelow(cwd: string, deep = 4): string[] {
+  if (deep === 4 && ![".git", "package.json"].some((f) => fs.existsSync(path.join(cwd, f)))) return [];
+  let here: fs.Dirent[];
+  try { here = fs.readdirSync(cwd, { withFileTypes: true }); } catch { return []; }
+  return here.flatMap((e) => {
+    if (!e.isDirectory() || e.name === "node_modules" || (e.name.startsWith(".") && e.name !== FOLDER)) return [];
+    const d = path.join(cwd, e.name);
+    if (e.name === FOLDER) return fs.existsSync(path.join(d, "app.json")) ? [d] : [];
+    return deep ? foldersBelow(d, deep - 1) : [];
+  });
+}
+
 export function loadApp(dir: string): App {
   const app = JSON.parse(fs.readFileSync(path.join(dir, "app.json"), "utf8")) as App;
   if (app.version !== 1) throw new Error(`${path.join(dir, "app.json")} was written by a newer Ctrl+Why. Update with: npm install -g ctrlwhy`);

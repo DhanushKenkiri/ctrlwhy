@@ -38,7 +38,9 @@ export interface FindOptions {
 }
 
 const began = Date.now();
-const debug = (s: string): void => { if (process.env.CTRLWHY_DEBUG) console.error(`${((Date.now() - began) / 1000).toFixed(1)} ${s.slice(0, 200)}`); };
+/** Two texts from just before where they part: what a build of the same commit made different. */
+const apart = (was: unknown, now: unknown): string => { const a = String(was), b = String(now); let i = 0; while (i < a.length && a[i] === b[i]) i++; i = Math.max(0, i - 60); return `${a.slice(i, i + 120)} -> ${b.slice(i, i + 120)}`; };
+const debug = (s: string): void => { if (process.env.CTRLWHY_DEBUG) console.error(`${((Date.now() - began) / 1000).toFixed(1)} ${s.slice(0, 400)}`); };
 export const DIRTY = "working folder";
 export const GONE = "?";                 // could not be run at this commit
 
@@ -56,6 +58,19 @@ const marker = (strict?: boolean): Mark => (p, t) => {
   if (v === "same" || (v === "reads" && !strict) || v === "skipped") return "ok";
   return fingerprint(res) + JSON.stringify(res.differs.map((d) => faceless(d.now)));
 };
+
+/** Puts what is in your folder right now into the copy. */
+async function asItIs(w: Workshop, head: string, dirty: string[]): Promise<void> {
+  await w.at(head);
+  for (const f of dirty) w.write(f, fs.existsSync(path.join(w.root, f)) ? fs.readFileSync(path.join(w.root, f)) : null);
+}
+
+/** A copy of your folder as it is now, for an app that can't run there twice. */
+export async function besides(root: string, cwd: string, dir: string, app: App): Promise<Workshop> {
+  const head = (await git(["rev-parse", "HEAD"], root)).trim(), w = await Workshop.open(root, cwd, dir, app, head);
+  await asItIs(w, head, await changedFiles(root));
+  return w;
+}
 
 /** One private copy of the project and everything learned by running it. */
 export class Case {
@@ -79,9 +94,7 @@ export class Case {
   ms(): number { return Date.now() - this.began; }
 
   private async place(at: string): Promise<void> {
-    if (at !== DIRTY) { await this.w.at(at); return; }
-    await this.w.at(this.head);
-    for (const f of this.dirty) this.w.write(f, fs.existsSync(path.join(this.o.root, f)) ? fs.readFileSync(path.join(this.o.root, f)) : null);
+    if (at === DIRTY) await asItIs(this.w, this.head, this.dirty); else await this.w.at(at);
   }
 
   async run(at: string): Promise<Played> {
@@ -92,6 +105,7 @@ export class Case {
     await this.place(at);
     const p = await this.w.run(this.only, this.last);
     this.cache.set(at, p);
+    if (process.env.CTRLWHY_DEBUG) for (const r of p.results.values()) for (const d of r.differs) debug(`  ${r.n} ${d.at}: ${apart(d.was, d.now)}`);
     return p;
   }
 
@@ -180,6 +194,7 @@ export async function findCauses(o: FindOptions): Promise<Found> {
   try {
     await c.narrow();
     const at = new Map(c.history.map((s, i) => [s, i]));         // 0 is HEAD
+    const made = Boolean(o.app.build) || c.w.inside;            // from files that a build tool made
     const has = (n: number): boolean => found.causes.some((x) => x.tests.includes(n));
     for (const n of o.failing) {
       if (has(n) || found.outside.some((x) => x.tests.includes(n))) continue;
@@ -188,29 +203,37 @@ export async function findCauses(o: FindOptions): Promise<Found> {
       const starts = await goodPlaces(o, t, c.head, at);
       let good: string | undefined;
       for (const g of starts) if (await c.see(g, n) === "ok") { good = g; break; }
-      if (!good) { add(found.outside, n, await outside(o, starts[0], starts[0] ? c.cache.get(starts[0]) : undefined, t)); continue; }
+      // A build can put the name of its folder into the answer, as Next.js does with the numbers of its modules. So the commit
+      // of the recording doesn't answer as recorded in this copy, but it does say what the old answer looks like here.
+      let end = c.mark(o.now, t), sure = false;
+      const first = starts[0] ? c.cache.get(starts[0]) : undefined, here = first ? c.mark(first, t) : GONE;
+      if (!good && made && first?.results.get(n)?.answer && here !== end) {
+        const last = c.mark(await c.run(c.dirty.length ? DIRTY : c.head), t);
+        if (last !== here && last !== GONE) { good = starts[0]; end = last; sure = true; }
+      }
+      const before = (m: number): string => { const p = made && good ? c.cache.get(good) : undefined; return p ? c.mark(p, c.byN.get(m)!) : "ok"; };
+      if (!good) { add(found.outside, n, await outside(o, starts[0], first, t, here === end || !made)); continue; }
       found.since ||= good;
       // Every state from the last good one until now, oldest first.
       const states = c.history.slice(0, at.get(good)! + 1).reverse();
       if (c.dirty.length) states.push(DIRTY);
       found.commits = Math.max(found.commits, states.length - 1);
-      let end = c.mark(o.now, t);
-      let clean = false, sure = false;
-      let lo = 0, was = "ok";
+      let clean = false;
+      let lo = 0, was = before(n);
       for (let round = 0; round < 3; round++) {
         const hit = await firstOther(states, lo, was, (s) => c.see(s, n), c.aside(states), () => c.late());
         if (!hit) break;
         // Until here the newest commit was taken to be what is in your folder. Now it has to show it.
-        if (states[hit.index] === c.head && await c.see(c.head, n) === "ok") { clean = true; break; }
+        if (states[hit.index] === c.head && await c.see(c.head, n) === before(n)) { clean = true; break; }
         const { cause, healed, noise } = await c.prove(n, states, hit.index, was, hit.unsure);
         if (noise) { if (!round) add(found.outside, n, { why: "The same code answers it differently from one run to the next, so no commit is blamed.", hints: ["Record it again: what is different on every run is learned then."] }); break; }
         // A second change to the same answer is only named when putting it back shows it. Anything less may be noise.
         if (round && !cause.proven) break;
         // The same lines often break several requests. Those need no search of their own.
-        const then = states[hit.index] === DIRTY ? o.now : c.cache.get(states[hit.index])!, before = healed || c.cache.get(cause.parent);
+        const then = states[hit.index] === DIRTY ? o.now : c.cache.get(states[hit.index])!, earlier = healed || c.cache.get(cause.parent);
         for (const m of o.failing) {
-          const x = c.byN.get(m)!;
-          if (m !== n && !has(m) && before && c.mark(before, x) === "ok" && (c.mark(then, x) === c.mark(o.now, x) || (o.app.build && fingerprint(then.results.get(m)) === fingerprint(o.now.results.get(m))))) cause.tests.push(m);
+          const x = c.byN.get(m)!, was = before(m);
+          if (m !== n && !has(m) && earlier && c.mark(earlier, x) === was && c.mark(then, x) !== was && (c.mark(then, x) === c.mark(o.now, x) || (made && fingerprint(then.results.get(m)) === fingerprint(o.now.results.get(m))))) cause.tests.push(m);
         }
         found.causes.push(cause);
         const after = await c.see(states[hit.index], n);
@@ -460,7 +483,7 @@ function tidy(list: Hunk[]): Hunk[] {
 // ---------------------------------------------------------------- not in the code
 
 /** The code from the time of the recording gives the new answer as well, so it isn't the code. What else moved? */
-async function outside(o: FindOptions, from: string | undefined, p: Played | undefined, t: Test): Promise<{ why: string; hints: string[] }> {
+async function outside(o: FindOptions, from: string | undefined, p: Played | undefined, t: Test, same: boolean): Promise<{ why: string; hints: string[] }> {
   if (!from && t.r.accepted?.length && !t.r.accepted[t.r.accepted.length - 1].commit) return { why: "Its last answer was accepted before the code was committed, so there is no commit to compare with.", hints: ["Commit your work together with the .ctrlwhy folder."] };
   if (!from) return {
     why: o.app.commit ? `The recording was made at ${o.app.commit.slice(0, 7)}, which is not in the history of this branch.` : "The recording doesn't say which commit it was made at.",
@@ -473,7 +496,7 @@ async function outside(o: FindOptions, from: string | undefined, p: Played | und
   if (o.app.node !== process.version) hints.push(`Recorded with Node ${o.app.node.slice(1)}, now running ${process.version.slice(1)}.`);
   if (o.app.changed) hints.push("It was recorded with changes that were not committed.");
   if (!hints.length) hints.push("Something git doesn't track may be different, such as .env, a local file the app reads, or node_modules.");
-  return { why: `The code from the time of the recording (${from.slice(0, 7)}) gives the new answer too, so it isn't the code.`, hints };
+  return { why: `The code from the time of the recording (${from.slice(0, 7)}) ${same ? "gives the new answer too" : "doesn't give the recorded answer either"}, so it isn't the code.`, hints };
 }
 
 async function movedPackages(root: string, from: string, locks: string[]): Promise<string[]> {

@@ -13,6 +13,7 @@ import { clean, Pairs, Same, type Difference } from "./same";
 import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
 import { notTheApp, watchNames } from "./names";
+import { DEV, ofNext } from "./next";
 import { watchPrisma } from "./prisma";
 import { hide } from "./settings";
 import { watchSqlite } from "./sqlite";
@@ -61,6 +62,14 @@ function serving(): void {
 // ---------------------------------------------------------------- requests coming in
 
 const RAW = Symbol("ctrlwhy");
+const COPY = JSON.parse(process.env.CTRLWHY_COPY || "[]") as Array<[string, string]>;
+/** In a private copy the app has another folder. Where that shows in an answer, it gets the name of the project's own one. */
+function atHome<T>(v: T): T {
+  if (!COPY.length) return v;
+  if (typeof v === "string") return COPY.reduce((s: string, [a, b]) => (s.includes(a) ? s.split(a).join(b) : s), v) as T;
+  if (Array.isArray(v)) return v.map(atHome) as T;
+  return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, atHome(x)])) as T : v;
+}
 let count = 0, told = false;
 const active = new Set<Ctx>();
 
@@ -77,7 +86,9 @@ const calling = (): Ctx | undefined => flights.getStore() || asking();
 function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean, args: unknown[]): boolean {
   const [event, req, res] = args as [string, nodeHttp.IncomingMessage & { [RAW]?: true }, nodeHttp.ServerResponse];
   if (event === "listening") { listening(this); return original.apply(this, args); }
-  if (event === "upgrade" && mode === "record") say({ t: "cannot", what: "WebSocket connections" });
+  // Express 5 calls the function given to listen() for this as well, so the app may say "listening" and stop.
+  if ((event as string) === "error" && (req as { code?: string } | undefined)?.code === "EADDRINUSE") { serving(); say({ t: "busy", port: (req as unknown as { port: number }).port }); }
+  if (event === "upgrade" && mode === "record" && !DEV.test(req.url || "")) say({ t: "cannot", what: "WebSocket connections" });
   if (event !== "request" || !req || req[RAW]) return original.apply(this, args);
   req[RAW] = true;
   let ctx: Ctx;
@@ -115,7 +126,7 @@ function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean,
   res.once("finish", () => {
     const { status, headers } = readHead(res);
     const answer: Answer = { status, headers, body: packBody(Buffer.concat(sent), String(headers["content-type"] || ""), String(headers["content-encoding"] || "")) };
-    if (mode === "replay") { answered?.(answer); return; }
+    if (mode === "replay") { answered?.(atHome(answer)); return; }
     if (!told) { told = true; say({ t: "env", names: Object.keys(process.env), mode: process.env.NODE_ENV }); }
     const { connection: _c, "content-length": _l, "transfer-encoding": _t, "keep-alive": _k, ...head } = req.headers;
     say({
@@ -203,7 +214,7 @@ function attach(sock: Tapped, tap: Tap): void {
   sock[TAP] = tap;
   const secure = Boolean(sock.encrypted);
   const heard = {
-    call: (ctx: Context, call: Call) => { const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined, or: c?.or }); },
+    call: (ctx: Context, call: Call) => { if (ofNext(call.ask, call.with)) return; const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined, or: c?.or }); },
     hello: (info: Json) => say({ t: "hello", host: tap.host, is: tap.wire!.name, info }),
     cannot: (what: string) => say({ t: "cannot", what }),
   };
@@ -424,7 +435,8 @@ const finderOf = (ctx: Context): Finder => { const c = ctx as Ctx | undefined; r
 
 /** What nobody asked for in particular may come from a job in the background: then it is no news about the request. */
 function look(ctx: Context, to: string, ask: string, args: Json | undefined): Call | undefined {
-  return finderOf(ctx).find(to, ask, args, !ctx || (ctx as Ctx).done);
+  if (ofNext(ask, args)) return undefined;
+  return finderOf(ctx).find(to, atHome(ask), atHome(args), !ctx || (ctx as Ctx).done);
 }
 
 function listening(server: nodeHttp.Server): void {

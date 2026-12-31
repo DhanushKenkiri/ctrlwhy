@@ -9,6 +9,7 @@ import type { App, Call, Json, Recording } from "./format";
 import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { allVaries, durations, faceless, madeUp, tellsNothing, valueAt } from "./same";
+import { DEV } from "./next";
 import { play, start, Tail, type Note } from "./run";
 import { envFiles, FILE, fromShell, settingsOf, standIns } from "./settings";
 import { pair, verdict } from "./test";
@@ -18,6 +19,7 @@ import { FOLDER, loadApp, loadTests, save, saveApp, saveTest, type Test } from "
 export interface RecordOptions {
   cwd: string;
   command: string[];
+  from?: string;                 // where the command was typed, if the app is somewhere else: npm start -w api
   build?: string;
   with?: string;                 // a command that sends the requests; recording stops when it ends
   add?: boolean;                 // keep what is there and add to it
@@ -28,7 +30,7 @@ export interface RecordOptions {
   onAway?: (what: string) => void;  // now without the .env, or without what the shell has set
 }
 
-export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; without?: string; failed?: { why: string; output: string } }
+export interface Recorded { dir: string; app: App; tests: Test[]; results: Map<number, Result>; assets: number; same: number; cut: string[]; cannot: string[]; steady?: Steady[]; needs?: Need[]; without?: string; stale?: string[]; failed?: { why: string; output: string } }
 /** Not as recorded, but the same in every replay. */
 export interface Steady { test: Test; at: string; was: Json | undefined; now: Json | undefined }
 /** A setting of which the real value is needed, and the requests that need it. None: the app doesn't start without it. `file`: it names one that git doesn't have. */
@@ -49,7 +51,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   let services: App["services"] = {};
   let ports: number[] = [];
   const cannot = new Set<string>(), cut: string[] = [];
-  let assets = 0, mode: string | undefined;
+  let assets = 0, mode: string | undefined, busy: number | undefined;
   const names = new Set<string>();
   // A connection that also asks things while no request is open, and never anything for sure on behalf of one, belongs to a
   // job in the background. What it asked during a request has nothing to do with it.
@@ -64,6 +66,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   };
   const each = (n: Note): void => {
     if (n.t === "listening") { if (!ports.includes(n.port)) ports.push(n.port); o.onListening?.(n.port); }
+    else if (n.t === "busy") busy = n.port;
     else if (n.t === "refused") services[n.host] ||= { is: "nobody", hello: n.code };
     else if (n.t === "service") { if (!services[n.host] || services[n.host].is === "nobody") services[n.host] = { is: n.is }; }
     else if (n.t === "hello") services[n.host] = { is: n.is, hello: n.info };
@@ -72,7 +75,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     else if (n.t === "cut") cut.push(n.request);
     else if (n.t === "call") { place(n); if (n.n) calls.set(n.n, [...(calls.get(n.n) || []), n.call]); else boot.push(n.call); }
     else if (n.t === "exchange") {
-      if (!o.assets && ASSET.test(n.request.split(" ")[1].split("?")[0])) { assets++; return; }
+      if (!o.assets && (ASSET.test(n.request.split(" ")[1].split("?")[0]) || DEV.test(n.request.split(" ")[1]))) { assets++; return; }
       const r: Recording = { request: n.request, headers: n.headers, body: n.body, calls: [], response: n.response, at: n.at, took: n.took, port: n.port };
       list.push({ n: n.n, r });
       r.calls = calls.get(n.n) || [];
@@ -97,7 +100,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
       for (const until = Date.now() + 60_000; !ports.length && code === undefined && Date.now() < until; ) await sleep(50);
       if (ports.length) {
         await sleep(200);
-        const client = start(shell(o.with), o.cwd, { PORT: String(ports[0]), CTRLWHY_HOOK: undefined }, false);
+        const client = start(shell(o.with), o.from || o.cwd, { PORT: String(ports[0]), CTRLWHY_HOOK: undefined }, false);
         await client.exited;
         await sleep(300);
       }
@@ -122,14 +125,15 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     const k = JSON.stringify([r.request, r.body ?? null, r.headers.cookie ?? null, r.headers.authorization ?? null, r.response.status, r.response.body ?? null, r.calls.map((c) => [c.ask, c.with ?? null])]);
     return seen.has(k) ? false : Boolean(seen.add(k));
   });
+  const built = o.build !== undefined || !root ? { build: o.build, stale: [] } : await buildFor(o.command, o.cwd, root, (f) => git(["check-ignore", ...f], root).then((x) => x.split("\n").filter(Boolean), () => []));
   const app: App = {
-    version: 1, command: o.command, build: o.build ?? (root ? await buildFor(o.command, o.cwd, (f) => git(["check-ignore", ...f], root).then((x) => x.split("\n").filter(Boolean), () => [])) : undefined), cwd: root ? toPosix(path.relative(root, o.cwd)) || "." : ".",
+    version: 1, command: o.command, build: built.build, cwd: root ? toPosix(path.relative(root, o.cwd)) || "." : ".",
     commit: root ? (await git(["rev-parse", "HEAD"], root).catch(() => "")).trim() || undefined : undefined,
-    changed: root ? Boolean((await git(["status", "--porcelain", "--untracked-files=no", "--", ".", `:(exclude)${FOLDER}`], o.cwd).catch(() => "")).trim()) || undefined : undefined,
+    changed: root ? Boolean((await git(["status", "--porcelain", "--untracked-files=no", "--", ":/", `:(top,exclude,glob)**/${FOLDER}/**`], o.cwd).catch(() => "")).trim()) || undefined : undefined,
     node: process.version, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, at: kept[0]?.at || new Date().toISOString(), ports, services,
   };
-  const base = { dir, app, assets, same: before - kept.length, cut, cannot: [...cannot], results: new Map<number, Result>() };
-  if (!kept.length) return { ...base, tests: [], failed: code !== undefined && !ports.length ? { why: `The app stopped before it was ready${code ? ` (exit code ${code})` : ""}.`, output: run.output() } : undefined };
+  const base = { dir, app, stale: built.stale, assets, same: before - kept.length, cut, cannot: [...cannot], results: new Map<number, Result>() };
+  if (!kept.length) return { ...base, tests: [], failed: busy && !ports.length ? { why: `Port ${busy} is already taken, maybe by the same app in another terminal. Stop that one, or start this one on another port.`, output: run.output() } : code !== undefined && !ports.length ? { why: `The app stopped before it was ready${code ? ` (exit code ${code})` : ""}.`, output: run.output() } : undefined };
 
   let from = 1;
   if (o.add && fs.existsSync(path.join(dir, "app.json"))) {

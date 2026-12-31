@@ -14,7 +14,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "remark"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "packages", "remark", "next"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -339,18 +339,139 @@ describe("starting an app", () => {
     assert.equal(R.direct(["npm", "start"], d), null);
   });
 
+  it("does the same for the steps of a build, but not for a command of your own or in another shell", () => {
+    const d = tempDir("steps");
+    for (const f of ["", "shared"]) { fs.mkdirSync(path.join(d, f), { recursive: true }); fs.writeFileSync(path.join(d, f, "package.json"), JSON.stringify({ name: f || "top", scripts: { build: `tsc -p ${f || "."}` } })); }
+    const both = "npm --prefix shared run build && npm run build";
+    assert.deepEqual(R.steps(both, d).map((s) => [s.script, s.cwd]), [["tsc -p shared", path.join(d, "shared")], ["tsc -p .", d]]);
+    for (const own of ["cd shared && npm run build", "npm run build && node after.js", "npm run build > log", "make"]) assert.equal(R.steps(own, d), null, own);
+    fs.writeFileSync(path.join(d, ".npmrc"), "fund=false\nscript-shell=bash\n");
+    assert.equal(R.steps(both, d), null);
+  });
+
   it("knows when it runs from built files", async () => {
     const d = tempDir("built");
     const pkg = (scripts) => fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: "x", scripts }));
     const all = async (f) => f, none = async () => [];
     pkg({ build: "tsc", start: "node dist/main.js" });
     fs.mkdirSync(path.join(d, "dist")); fs.writeFileSync(path.join(d, "dist/main.js"), "");
-    assert.equal(await R.buildFor(["npm", "start"], d, all), "npm run build");
-    assert.equal(await R.buildFor(["npm", "start"], d, none), undefined);
+    const built = async (ignored) => { const { build, stale } = await R.buildFor(["npm", "start"], d, d, ignored); assert.deepEqual(stale, []); return build; };
+    assert.equal(await built(all), "npm run build");
+    assert.equal(await built(none), undefined);
     pkg({ build: "next build", start: "next start" });
-    assert.equal(await R.buildFor(["npm", "start"], d, none), "npm run build");
+    assert.equal(await built(none), "npm run build");
     pkg({ build: "tsc", start: "npm run build && node dist/main.js" });
-    assert.equal(await R.buildFor(["npm", "start"], d, all), undefined);
+    assert.equal(await built(all), undefined);
+  });
+});
+
+describe("several packages in one repository", () => {
+  const put = (dir, files) => { for (const [f, v] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), typeof v === "string" ? v : JSON.stringify(v)); } };
+  const link = (dir, name, to) => { const at = path.join(dir, "node_modules", name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.symlinkSync(path.join(dir, to), at, "junction"); };
+
+  it("knows which app a command starts, and in which folder", async () => {
+    const d = fs.realpathSync(tempDir("which"));
+    put(d, {
+      "package.json": { private: true, scripts: { start: "npm start -w api", web: "cd apps/web && npm run dev", all: "turbo run start", old: "node old.js" } }, "package-lock.json": {},
+      "apps/api/package.json": { name: "@lab/api", scripts: { start: "node server.js", dev: "node --watch server.js" } },
+      "apps/web/package.json": { name: "@lab/web", scripts: { start: "node web.js", dev: "node web.js" } },
+      "packages/shared/package.json": { name: "@lab/shared" },
+    });
+    git(d, "init", "-q");
+    const where = async (text, from = ".") => { const r = await R.runsIn(text.split(" "), path.join(d, from), d); return `${path.relative(d, r.cwd).replace(/\\/g, "/") || "."}: ${r.command.join(" ")}`; };
+    const api = "apps/api: npm start";
+    for (const text of ["npm start -w @lab/api", "npm start --workspace=apps/api", "npm --prefix apps/api start"]) assert.equal(await where(text), api, text);
+    assert.equal(await where("npm run dev -w apps/api -- --port 1"), "apps/api: npm run dev -- --port 1");
+    for (const text of ["pnpm --filter api start", "pnpm -F @lab/api start", "pnpm -C apps/api start"]) assert.equal(await where(text), "apps/api: pnpm start", text);
+    for (const text of ["yarn workspace @lab/api start", "yarn --cwd apps/api start"]) assert.equal(await where(text), "apps/api: yarn start", text);
+    for (const text of ["npx turbo run start --filter=@lab/api", "pnpm turbo start -F api"]) assert.equal(await where(text), "apps/api: npm run start", text);
+    // A script at the top that only passes it on.
+    assert.equal(await where("npm run web"), "apps/web: npm run dev");
+    // Nothing to follow, or nothing that is there: left as it is.
+    for (const text of ["npm run old", "node server.js", "npm start -w nobody", "npm start --if-present -w api", "npm run dev -w @lab/shared"]) assert.equal(await where(text), `.: ${text}`, text);
+    assert.equal(await where("npm start", "apps/web"), "apps/web: npm start");
+    await assert.rejects(where("npm run all"), /starts 2 apps at once: apps\/api, apps\/web\. Record one at a time, for example:\n {2}ctrlwhy record npx turbo run start --filter=@lab\/api/);
+  });
+
+  it("builds what the app loads from the others first, and says so when it can't", async () => {
+    const d = fs.realpathSync(tempDir("chain"));
+    put(d, {
+      "package.json": { private: true }, "pnpm-lock.yaml": "",
+      "apps/api/package.json": { name: "api", scripts: { start: "node dist/main.js", build: "tsc" }, dependencies: { "@lab/a": "workspace:*", "@lab/source": "workspace:*", express: "5" } }, "apps/api/dist/main.js": "",
+      "packages/a/package.json": { name: "@lab/a", exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } }, scripts: { build: "tsc" }, dependencies: { "@lab/b": "workspace:*" }, devDependencies: { "@lab/tools": "workspace:*" } },
+      "packages/b/package.json": { name: "@lab/b", main: "dist/index.js", scripts: { build: "tsc" } },
+      "packages/source/package.json": { name: "@lab/source", main: "src/index.js", scripts: { build: "tsc" } },
+      "packages/tools/package.json": { name: "@lab/tools", main: "dist/index.js", scripts: { build: "tsc" } },
+    });
+    git(d, "init", "-q");
+    const api = path.join(d, "apps/api"), ignored = async (files) => files.filter((f) => /[\\/]dist[\\/]/.test(f));
+    assert.deepEqual(await R.buildFor(["pnpm", "start"], api, d, ignored), { build: "pnpm --dir ../../packages/b run build && pnpm --dir ../../packages/a run build && pnpm run build", stale: [] });
+    // Started from the top, it is still the app's own package that is built.
+    assert.deepEqual(await R.buildFor(["node", "apps/api/dist/main.js"], d, d, ignored), { build: "pnpm --dir packages/b run build && pnpm --dir packages/a run build && pnpm --dir apps/api run build", stale: [] });
+    // turbo builds the others by itself.
+    put(d, { "apps/api/package.json": { name: "api", scripts: { start: "node dist/main.js", build: "turbo run build --filter=api" }, dependencies: { "@lab/a": "workspace:*" } } });
+    assert.equal((await R.buildFor(["pnpm", "start"], api, d, ignored)).build, "pnpm run build");
+    put(d, { "apps/api/package.json": { name: "api", scripts: { start: "node server.js" }, dependencies: { "@lab/b": "workspace:*" } }, "apps/api/server.js": "", "packages/b/package.json": { name: "@lab/b", main: "dist/index.js" } });
+    assert.deepEqual(await R.buildFor(["pnpm", "start"], api, d, ignored), { build: undefined, stale: ["@lab/b"] });
+  });
+
+  it("finds a change in a package that the app loads as a built file, also when a build puts its folder into the answer", async () => {
+    const d = tempDir("mono"), later = (text) => { git(d, "add", "-A"); git(d, "commit", "-qm", text); };
+    put(d, {
+      "package.json": { private: true, workspaces: ["apps/*", "packages/*"] }, "package-lock.json": { lockfileVersion: 3, packages: {} }, ".gitignore": "node_modules\ndist\n",
+      "apps/api/package.json": { name: "api", scripts: { start: "node server.js" }, dependencies: { "@lab/shared": "*" } },
+      "apps/api/server.js": `const { total, page } = require("@lab/shared");
+require("node:http").createServer((q, r) => { const html = q.url === "/page"; r.setHeader("content-type", html ? "text/html" : "application/json"); r.end(html ? page(9.99) : JSON.stringify({ total: total(9.99) })); }).listen(process.env.PORT);
+`,
+      "packages/shared/package.json": { name: "@lab/shared", main: "dist/index.js", scripts: { build: "node build.js" } },
+      "packages/shared/build.js": `const fs = require("node:fs"), id = 10000 + parseInt(require("node:crypto").createHash("md5").update(__dirname).digest("hex").slice(0, 4), 16);
+fs.mkdirSync("dist", { recursive: true }); fs.writeFileSync("dist/index.js", fs.readFileSync("src/index.js", "utf8").replace("FOLDER", id));
+`,
+      "packages/shared/src/index.js": `// Rounded down, because the invoices are.
+exports.total = (n) => Math.floor(n * 119) / 100;
+exports.page = (n) => "<p data-module=FOLDER>Total " + exports.total(n) + "</p>";
+`,
+      "traffic.mjs": `for (const u of ["/total", "/page"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\n`,
+    });
+    link(d, "@lab/shared", "packages/shared");
+    git(d, "init", "-q", "-b", "main"); git(d, "config", "core.autocrlf", "false");
+    assert.equal(spawnSync(process.execPath, ["build.js"], { cwd: path.join(d, "packages/shared") }).status, 0);
+    later("The shop");
+    const PORT = String(await new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); }));
+    const r = run(d, ["record", "--with", "node traffic.mjs", "npm", "start", "-w", "api"], { PORT });
+    assert.match(r.out, /✓ 2 requests in apps\/api\/\.ctrlwhy/, r.out);
+    assert.match(r.out, /so `npm --prefix \.\.\/\.\.\/packages\/shared run build` comes before every test/, r.out);
+    later("Record the requests");
+    const shared = path.join(d, "packages/shared/src/index.js");
+    fs.writeFileSync(shared, fs.readFileSync(shared, "utf8").replace("Math.floor", "Math.round"));
+    later("Shared: simpler");
+    fs.appendFileSync(path.join(d, "apps/api/server.js"), "// The end.\n");
+    later("Later");
+    // From the top: the recording lies in the folder of the app.
+    const t = run(d, ["test"], { PORT });
+    assert.equal(t.code, 1, t.out);
+    assert.match(t.out, /2 requests: 2 changed/, t.out);
+    assert.match(t.out, /changed in [0-9a-f]{7} Shared: simpler/, t.out);
+    assert.match(t.out, /packages\/shared\/src\/index\.js:2\n/, t.out);
+    assert.match(t.out, /✓ With only this line put back, it is 11\.88 again/, t.out);
+    assert.equal(t.out.match(/ changed in /g).length, 1, t.out);
+    // No commit says why, but the comment above the line did.
+    assert.match(t.out, /Why it was that way: [0-9a-f]{7} The shop [^\n]*\n\s+“Rounded down, because the invoices are\.”  comment in packages\/shared\/src\/index\.js:1\n/, t.out);
+    assert.doesNotMatch(t.out, /Nobody wrote down/, t.out);
+    assert.equal(git(d, "status", "--porcelain"), "");
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("says so when the port is taken", async () => {
+    const d = tempDir("taken"), other = net.createServer();
+    await new Promise((ok) => other.listen(0, "127.0.0.1", ok));
+    const { port } = other.address();
+    // As Express 5 does it: the same function hears that it listens and that it can't.
+    fs.writeFileSync(path.join(d, "app.js"), `const s = require("node:http").createServer(), done = () => console.log("listening"); s.once("error", done); s.listen(${port}, "127.0.0.1", done);\n`);
+    const r = run(d, ["record", "node", "app.js"]);
+    other.close();
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, new RegExp(`Port ${port} is already taken`), r.out);
   });
 });
 
@@ -594,6 +715,67 @@ http.createServer((q, r) => { r.writeHead(q.url === "/health" ? 200 : 404, json)
     const t = await go("test");
     assert.match(t.out, /✓ 2 requests: 2 the same/, t.out);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
+describe("an app in a private copy of its folder", () => {
+  const repo = (files) => {
+    const d = fs.realpathSync(tempDir("copy"));
+    for (const [f, v] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), v, { mode: 0o755 }); }
+    git(d, "init", "-q", "-b", "main"); git(d, "config", "core.autocrlf", "false"); git(d, "add", "-A"); git(d, "commit", "-qm", "The app");
+    return d;
+  };
+  const free = () => new Promise((ok) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(String(port))); }); });
+  const change = (d, a, b) => { const f = path.join(d, "app.js"), t = fs.readFileSync(f, "utf8"); assert.ok(t.includes(a)); fs.writeFileSync(f, t.replace(a, b)); };
+  const traffic = `await (await fetch("http://127.0.0.1:" + process.env.PORT + "/")).text();\n`;
+
+  it("may say in which folder it is", async () => {
+    const d = repo({ "traffic.mjs": traffic, "app.js": `const file = require("node:path").join(__dirname, "a b", "1.png");
+require("node:http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ file, url: "/open?file=" + encodeURIComponent(file), text: JSON.stringify([file, 3]), total: 3 })); }).listen(process.env.PORT);
+` });
+    const PORT = await free(), r = run(d, ["record", "--with", "node traffic.mjs", "node", "app.js"], { PORT });
+    assert.equal(r.code, 0, r.out);
+    git(d, "add", "-A"); git(d, "commit", "-qm", "Record");
+    change(d, "total: 3", "total: 4"); git(d, "commit", "-qam", "Four is enough");
+    const t = run(d, ["test"], { PORT });
+    assert.match(t.out, /changed in [0-9a-f]{7} Four is enough/, t.out);
+    assert.match(t.out, /✓ With only [^\n]*, it is 3 again/, t.out);
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("is tested there while `next dev` is running in the folder itself", async () => {
+    // Stands in for Next.js, which opens its port first and then looks whether it is the only one.
+    const next = `require("node:http").createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(require(process.cwd() + "/app.js"))); }).listen(process.env.PORT, () => {
+  if (require("node:fs").existsSync(".next/dev/lock")) { console.error("\\u2a2f Another next dev server is already running.\\n\\n- PID: 1"); process.exit(1); }
+});`;
+    const d = repo({ ".gitignore": "node_modules\n.next\n", "traffic.mjs": traffic, "app.js": "module.exports = { total: 3 };\n", "package.json": `{"scripts":{"dev":"next dev"}}`, "package-lock.json": "{}",
+      "node_modules/next/cli.js": next, "node_modules/.bin/next": `#!/bin/sh\nexec node "$(dirname "$0")/../next/cli.js" "$@"\n`, "node_modules/.bin/next.cmd": `@node "%~dp0..\\next\\cli.js" %*\r\n` });
+    const PORT = await free(), r = run(d, ["record", "--with", "node traffic.mjs", "npm", "run", "dev"], { PORT });
+    assert.match(r.out, /✓ 1 request in \.ctrlwhy/, r.out);
+    git(d, "add", "-A"); git(d, "commit", "-qm", "Record");
+    fs.mkdirSync(path.join(d, ".next/dev"), { recursive: true }); fs.writeFileSync(path.join(d, ".next/dev/lock"), "");
+    const same = run(d, ["test"], { PORT });
+    assert.match(same.out, /✓ 1 request: 1 the same/, same.out);
+    change(d, "3", "4");
+    const t = run(d, ["test"], { PORT });
+    assert.match(t.out, /total\s+3 {2}→ {2}4/, t.out);
+    assert.match(t.out, /changed by your uncommitted changes/, t.out);
+    assert.deepEqual(fs.readdirSync(path.join(d, ".next/dev")), ["lock"]);
+    assert.deepEqual(fs.existsSync(path.join(d, ".git/ctrlwhy")) ? fs.readdirSync(path.join(d, ".git/ctrlwhy")) : [], []);
+    // Without git there is no copy, so it says what to do.
+    fs.rmSync(path.join(d, ".git"), { recursive: true, force: true, maxRetries: 3 });
+    const none = run(d, ["test"], { PORT });
+    assert.equal(none.code, 2, none.out);
+    assert.match(none.out, /`next dev` is already running in this folder, and Next\.js allows only one\. Stop it and try again\./, none.out);
+    fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("isn't mistaken for what `next dev` does by itself", () => {
+    const bulk = "POST https://registry.npmjs.org/-/npm/v1/security/advisories/bulk";
+    for (const [ask, body] of [[bulk, { next: ["16.5.3"] }], [bulk, `{"next":["16.5.3"]}`], ["GET https://registry.npmjs.org/-/package/next/dist-tags"], ["GET https://registry.npmjs.org/next"], ["POST https://telemetry.nextjs.org/api/v1/record", {}]]) assert.equal(R.ofNext(ask, body), true, ask);
+    for (const [ask, body] of [[bulk, { next: ["16.5.3"], react: ["19.0.0"] }], [bulk, { react: ["19.0.0"] }], [bulk], [bulk, "next"], ["GET https://registry.npmjs.org/next-auth"], ["GET https://registry.npmjs.org/react"], ["GET https://example.com/next"], ["SELECT 1"]]) assert.equal(R.ofNext(ask, body), false, ask);
+    for (const u of ["/_next/webpack-hmr?id=1", "/_next/hmr", "/__nextjs_font/geist.woff2", "/__nextjs_original-stack-frames"]) assert.ok(R.DEV.test(u), u);
+    for (const u of ["/", "/_next/image?url=%2Fa.png", "/_next/data/x/index.json", "/hmr"]) assert.ok(!R.DEV.test(u), u);
   });
 });
 

@@ -1,14 +1,14 @@
 // The new answer is the right one: write it down, with who it was meant by and why.
 import type { App, Json, Recording } from "./format";
 import type { Result } from "./hook";
-import { play } from "./run";
+import { play, type Played, type PlayOptions } from "./run";
 import { saveTest, type Test } from "./store";
 import { explain, verdict } from "./test";
 
 export interface Accepted { done: Test[]; cannot: Array<{ test: Test; why: string }> }
 const PASSING = ["date", "connection", "keep-alive"];
 
-export async function accept(cwd: string, dir: string, app: App, tests: Test[], results: Map<number, Result>, o: { commit?: string; why?: string } = {}): Promise<Accepted> {
+export async function accept(cwd: string, dir: string, app: App, tests: Test[], results: Map<number, Result>, o: { commit?: string; why?: string; play?: (o: PlayOptions) => Promise<Played> } = {}): Promise<Accepted> {
   const out: Accepted = { done: [], cannot: [] };
   for (const t of tests) {
     const res = results.get(t.n), v = verdict(res, t);
@@ -40,7 +40,7 @@ export async function accept(cwd: string, dir: string, app: App, tests: Test[], 
   }
   if (out.done.length) {
     // Written down is not the same as repeatable. Run it once more to be sure.
-    const p = await play(cwd, dir, app, { last: Math.max(...out.done.map((t) => t.n)) });
+    const p = await (o.play || ((x: PlayOptions) => play(cwd, dir, app, x)))({ last: Math.max(...out.done.map((t) => t.n)) });
     for (const t of [...out.done]) {
       const v = verdict(p.results.get(t.n), t);
       if (v === "same" || v === "reads") continue;

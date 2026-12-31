@@ -1,22 +1,25 @@
 // The terminal side of recording and replaying.
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { git, repoRoot } from "../core/git";
 import { Memory } from "../core/memory";
 import { accept } from "./accept";
 import { annotate, annotated, nameOf } from "./annotate";
-import { blameAnswer, changedFiles, findCauses, type Cause, type Found } from "./culprit";
+import { besides, blameAnswer, changedFiles, findCauses, type Cause, type Found } from "./culprit";
 import type { App, Json, Recording } from "./format";
 import { makeDemo } from "./demo/demo";
+import { direct } from "./direct";
+import { runsIn } from "./packages";
 import { describe, record } from "./record";
 import { annotations, blamed, foundLines, junit, plain, plural, results, summary, type Paint } from "./report";
-import { play, type Played } from "./run";
+import { play, type Played, type PlayOptions } from "./run";
 import { FILE, filesAmong, lacking } from "./settings";
-import { findFolder, loadApp, loadTests, type Test } from "./store";
+import { findFolder, foldersBelow, loadApp, loadTests, type Test } from "./store";
 import { tell, type Story } from "./story";
 import { count, explain, pair, troubleLines, verdict } from "./test";
 import { trouble } from "./trouble";
-import { build } from "./workshop";
+import { build, type Workshop } from "./workshop";
 
 type Flags = Record<string, string | boolean>;
 const line = (s = ""): void => { process.stdout.write(s + "\n"); };
@@ -49,8 +52,10 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
     const s = r.response.status;
     line(`${s < 400 ? c.teal("●") : c.coral("●")} ${r.request.length > 70 ? r.request.slice(0, 69) + "…" : r.request} ${c.dim(`${s}  ${describe(r)}`)}`);
   };
+  const root = await repoRoot(process.cwd()).catch(() => null);
+  const app = root ? await runsIn(command, process.cwd(), path.resolve(root)) : { command, cwd: process.cwd() };
   const res = await record({
-    cwd: process.cwd(), command, build: typeof flags.build === "string" ? flags.build : undefined, with: typeof flags.with === "string" ? flags.with : undefined,
+    cwd: app.cwd, command: app.command, from: process.cwd(), build: typeof flags.build === "string" ? flags.build : undefined, with: typeof flags.with === "string" ? flags.with : undefined,
     add: Boolean(flags.add), assets: Boolean(flags.assets),
     onListening: (port) => line(c.teal(`\n  Recording http://localhost:${port}`) + c.dim(flags.with ? "" : "  Use your app, then press Ctrl+C.") + "\n"),
     onRequest: mark,
@@ -79,6 +84,7 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
   for (const t of bad.slice(0, 8)) line(`${c.coral("!")} ${t.r.request} ${c.dim("can't be replayed: " + t.r.skip)}`);
   if (bad.length > 8) line(c.dim(`  … and ${bad.length - 8} more`));
   if (res.app.build && !flags.build) line(c.dim(`  It runs from built files, so \`${res.app.build}\` comes before every test. Another command? record --build "…"`));
+  for (const name of res.stale || []) line(`${c.coral("!")} ${name} runs from built files that git doesn't have, and it has no build script, ${c.dim("so a change to it would not be seen. How is it built? record --build \"…\"")}`);
   if (res.cannot.length) line(`${c.coral("!")} ${notYet(res.cannot, c)}`);
   for (const [host, x] of Object.entries(res.app.services)) if (x.is === "nobody") line(`${c.coral("!")} Nobody answered at ${host} while recording ${c.dim(`(${x.hello}). It will be the same in every test. If that was a mistake, start it and record again.`)}`);
   if (res.needs?.length) {
@@ -115,9 +121,11 @@ const failure = (p: Played, cwd: string, c: Paint): string => {
 /** The end of what the app said, without the lines of the stack that are not in its own files: they would push out the error itself. */
 const tailOf = (s: string, c: Paint): string => s.trim().split("\n").filter((l) => l.trim() && !/^\s+at .*(?:node_modules|\(?node:)|^Node\.js v\d/.test(l)).slice(-12).map((l) => c.dim("  │ ") + l.slice(0, 200)).join("\n");
 
-interface Project { dir: string; cwd: string; app: App; tests: Test[] }
+interface Project { dir: string; cwd: string; app: App; tests: Test[]; copy?: Workshop }
 function project(): Project {
-  const dir = findFolder(process.cwd());
+  const below = findFolder(process.cwd()) ? [] : foldersBelow(process.cwd());
+  if (below.length > 1) throw new Error(`There are recordings of ${below.length} apps here: ${below.map((d) => rel(path.dirname(d))).join(", ")}. Go into the folder of one of them.`);
+  const dir = findFolder(process.cwd()) || below[0];
   if (!dir) throw new Error("There is no recording here yet. Make one first, for example: ctrlwhy record node server.js");
   const app = loadApp(dir), tests = loadTests(dir);
   if (!tests.length) throw new Error(`${dir} holds no requests. Record some: ctrlwhy record ${app.command.join(" ")}`);
@@ -132,6 +140,15 @@ export function choose(tests: Test[], args: string[]): Test[] {
   return list;
 }
 
+const start = (p: Project, o: PlayOptions): Promise<Played> => (p.copy ? p.copy.play(o) : play(p.cwd, p.dir, p.app, o));
+
+/** `next dev` runs once per folder. If yours is running, the test gets a copy of the folder as it is now. */
+async function nextTo(p: Project): Promise<void> {
+  const root = await repoRoot(p.cwd).catch(() => null);
+  if (root) p.copy = await besides(path.resolve(root), p.cwd, p.dir, p.app).catch(() => undefined);
+}
+const taken = (port: number): Promise<boolean> => new Promise((ok) => { const s = net.connect(port, "127.0.0.1"); const end = (is: boolean): void => { s.destroy(); ok(is); }; s.once("connect", () => end(true)); s.once("error", () => end(false)); s.setTimeout(500, () => end(false)); });
+
 /** Runs what is in the folder now. */
 async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promise<Played> {
   const s = status(), no = lacking(p.cwd, p.app);
@@ -143,7 +160,11 @@ async function replay(p: Project, flags: Flags, chosen: Test[], c: Paint): Promi
     if (b.code) throw new Error(`The build failed: ${p.app.build}\n${tailOf(b.output, c)}`);
   }
   s.say(`Replaying ${plural(chosen.length, "request")}…`);
-  const r = await play(p.cwd, p.dir, p.app, { last: Math.max(...chosen.map((t) => t.n)) });
+  const o = { last: Math.max(...chosen.map((t) => t.n)) };
+  const dev = !p.copy && /\bnext\s+dev\b/.test(direct(p.app.command, p.cwd)?.script || p.app.command.join(" "));
+  if (dev && (await Promise.all((p.app.ports || []).map(taken))).some(Boolean)) await nextTo(p);
+  let r = await start(p, o);
+  if (r.twice && !p.copy) { await nextTo(p); if (p.copy) r = await start(p, o); }
   s.end();
   return r;
 }
@@ -187,7 +208,7 @@ export async function testCommand(args: string[], flags: Flags, c: Paint): Promi
   if (failing.length) {
     const st = status();
     st.say("Asking once more…");
-    const again = await play(p.cwd, p.dir, p.app, { last: Math.max(...failing) });
+    const again = await start(p, { last: Math.max(...failing) });
     st.end();
     for (const t of chosen) {
       const first = played.results.get(t.n), second = again.results.get(t.n);
@@ -257,7 +278,7 @@ export async function acceptCommand(args: string[], flags: Flags, c: Paint): Pro
   const root = await repoRoot(p.cwd).catch(() => null);
   const clean = root ? !(await changedFiles(root)).length : false;
   const said = new Map(chosen.map((t) => [t.n, played.results.get(t.n) ? explain(played.results.get(t.n)!, 3) : []]));
-  const res = await accept(p.cwd, p.dir, p.app, chosen, played.results, { commit: clean ? (await git(["rev-parse", "HEAD"], root!)).trim() : undefined, why: typeof flags.why === "string" ? flags.why : undefined });
+  const res = await accept(p.cwd, p.dir, p.app, chosen, played.results, { commit: clean ? (await git(["rev-parse", "HEAD"], root!)).trim() : undefined, why: typeof flags.why === "string" ? flags.why : undefined, play: (x) => start(p, x) });
   for (const t of res.done) { line(`${c.teal("✓")} ${c.bold(t.r.request)}`); for (const l of said.get(t.n)!) line(`    ${l}`); }
   for (const x of res.cannot) line(`${c.coral("✗")} ${c.bold(x.test.r.request)}\n    ${x.why}`);
   if (!res.done.length && !res.cannot.length) line("Nothing to accept: every answer is the recorded one.");

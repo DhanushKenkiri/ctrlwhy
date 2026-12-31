@@ -37,7 +37,8 @@ protocol, from the recording. So your driver, your ORM and your connection pool 
 
 - **The clock** says it is the moment of the recording, so tokens and "created today" still hold. It never goes back between two requests, even when
   your app is slower now than it was then.
-- **Ports** become free ones, so your running app is not in the way.
+- **Ports** become free ones, so your running app is not in the way. Next.js allows only one `next dev` per folder. If yours is
+  running, the test gets a private copy of the folder as it is now, with your changes.
 - **Requests go one after the other**, in the order they were recorded.
 
 ## The same, or not?
@@ -46,6 +47,10 @@ A value may differ if it has the shape of something random (a UUID, a ULID, a lo
 be made up, **and** neither the request nor a database gave it to your app. The first time such a pair is seen it is
 remembered: from then on, this id stands for that one, everywhere, in both directions. Two places that held the same id must
 again hold the same id.
+
+A word is not random. When `summer-Offer24` becomes `winter-Offer25`, or only the end of `card__x7Kd9Q__big` is another one, that
+is a change. The other way round, a script or style sheet that a build tool named after its contents (`index-DiwrgTda.js`) is
+the same file under its new name. Otherwise every change to a script would change every page.
 
 Times may be as far apart as the request took. Text and JSON inside cookies, tokens and strings is opened and compared the same
 way.
@@ -79,9 +84,14 @@ On our test apps one try takes between 0.3 and 3 seconds.
 
 - Commits that only touch files a server doesn't read (docs, tests, pictures) are tried last.
 - A commit that doesn't start is stepped over. If that leaves several, all of them are named.
-- If your app has to be built, every try is built first. That is slower.
+- If your app has to be built, every try is built first. That is slower. In a monorepo that includes the packages it uses, if
+  git doesn't have their built files. A package that is built but has no `build` script is named when you record.
+- Some builds put the name of the folder into the answer: Next.js numbers its modules that way. Then the commit of the recording
+  doesn't give exactly the recorded answer in the copy, and what it does give there is taken as the old answer.
 - What was found is tried a second time, with the change and without it. If the same code doesn't answer the same way twice, no
   commit is blamed.
+- The reason for the old line comes from the commit or pull request that wrote it, and from the comment that stood above it,
+  beside it or on its function. A comment further up is only quoted when it gives a reason.
 - If the old code gives the new answer too, it isn't the code. Then you see what else moved: packages, Node, untracked files.
 
 ## The commit next to every field
