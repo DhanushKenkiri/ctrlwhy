@@ -14,7 +14,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "remark"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -171,6 +171,40 @@ describe("which part of a change", () => {
     const c = R.cut(h), edit = R.likely(c)[0], s = R.shown(h, c, [edit]);
     assert.deepEqual(s.words, ["round", "floor"]);
     assert.equal(R.undo(h, c, [edit]).was.join("\n"), "const r = (n) => Math.round(n * 100) / 100;");
+  });
+});
+
+describe("the comment at a line", () => {
+  const at = (text, line, file = "src/a.ts", to = line) => R.remarkAt(file, text, line, to);
+  const said = (...a) => at(...a)?.text;
+
+  it("is quoted when it stands above the line, beside it or on the function", () => {
+    assert.deepEqual(at("const a = 1;\n// Rounded down,\n// because the invoices are.\nreturn Math.floor(n);", 4), { line: 2, text: "Rounded down, because the invoices are." });
+    assert.equal(said("const wait = 30_000; // Stripe retries after 20 s, so give it time", 1), "Stripe retries after 20 s, so give it time");
+    assert.equal(said("const wait = 30_000; /* the proxy waits just as long */", 1), "the proxy waits just as long");
+    assert.equal(said(`/**\n * Lower case, because the phone app\n * sorts by it.\n * @param name  the name\n */\nexport const key = (name) => name.toLowerCase();`, 6), "Lower case, because the phone app sorts by it.");
+    // Nest puts decorators in between, JSX and SQL and Python have their own signs.
+    assert.equal(said(`  // Public, since the status page has no login.\n  @Public()\n  @Get("status")\n  status() { return "up"; }`, 4), "Public, since the status page has no login.");
+    assert.equal(said("  {/* Bold, so that screen readers stress it */}\n  <b>{text}</b>", 2, "a.tsx"), "Bold, so that screen readers stress it");
+    assert.equal(said("-- newest first, the app shows ten\nORDER BY at DESC", 2, "q.sql"), "newest first, the app shows ten");
+    assert.equal(said("# two workers, since the box has two cores\nWORKERS=2", 2, ".env.example"), "two workers, since the box has two cores");
+    const fn = `// Totals are rounded down, because the invoices are.\nexport function total(n) {\n  const t = n * 1.19;\n  if (t > 0) {\n    return Math.floor(t);\n  }\n}\n`;
+    assert.deepEqual(at(fn, 5), { line: 1, text: "Totals are rounded down, because the invoices are." });
+  });
+
+  it("is left alone when it is about something else, for a tool, or only code", () => {
+    // What a function does is no reason for a line somewhere in it.
+    assert.equal(at("// Adds up the total of an order\nfunction total(n) {\n  return Math.floor(n);\n}", 3), null);
+    // The one above another line, or with an empty line in between.
+    assert.equal(at("// Rounded, because the invoices are.\nconst a = 1;\nconst b = 2;", 3), null);
+    assert.equal(at("// Everything below is sorted, because the app wants it.\n\nconst b = 2;", 3), null);
+    for (const c of ["// eslint-disable-next-line no-console -- because we log here", "// @ts-expect-error because the types are wrong", "// return Math.ceil(n);", "// const old = total(n);", "// ------------------", "// Copyright 2026 The Shop, all rights reserved", "// TODO"]) assert.equal(at(`${c}\nconst b = 2;`, 2), null, c);
+    // Not a comment at all.
+    assert.equal(at('const url = "https://example.com/a // because of this";', 1), null);
+    assert.equal(at('fetch("https://example.com/prices/all/of/them")', 1), null);
+    assert.equal(at("const a = 1; /* one */ const b = 2;", 1), null);
+    assert.equal(at("", 1), null);
+    assert.equal(at("a", 7), null);
   });
 });
 

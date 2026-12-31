@@ -1,12 +1,13 @@
 // Why was it changed, and why was it the way it was? In the words of the people who did it, or not at all.
-import type { CommitMeta } from "../core/git";
+import { git, type CommitMeta } from "../core/git";
 import { Memory } from "../core/memory";
 import { readCommit } from "../core/reader";
 import type { Decision, Quote } from "../core/types";
 import type { Cause } from "./culprit";
+import { remarkAt, type Remark } from "./remark";
 
 export interface Told { commit: CommitMeta; title: string; quote?: Quote; words?: string; pr?: number; url?: string }
-export interface Story { changed?: Told; before?: Told }
+export interface Story { changed?: Told; before?: Told; comment?: Remark & { file: string } }
 
 const said = (d: Decision | undefined): Quote | undefined => d && (d.why[0] || d.constraints[0] || d.rejected[0]);
 
@@ -27,6 +28,10 @@ export async function tell(m: Memory, cause: Cause): Promise<Story> {
   if (cause.commit) {
     const a = await soon(m.why({ commit: cause.commit.sha }));
     out.changed = told(cause.commit, a?.lines[0]?.decision, web);
+  }
+  for (const h of cause.hunks.filter((x) => x.was.length && x.whole !== "deleted").slice(0, 4)) {
+    const old = await git(["show", `${cause.parent}:${h.file}`], m.root).catch(() => ""), r = old && remarkAt(h.file, old, h.wasAt, h.wasAt + h.was.length - 1);
+    if (r) { out.comment = { file: h.file, ...r }; break; }
   }
   // The lines that were replaced: who wrote them, and what for?
   let first: Told | undefined;

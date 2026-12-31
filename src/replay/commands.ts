@@ -243,7 +243,7 @@ function asJson(tests: Test[], p: Played, s: ReturnType<typeof count>, f: Found 
     requests: tests.map((t) => { const r = p.results.get(t.n), v = verdict(r, t); return { n: t.n, request: t.r.request, verdict: v, ...(v === "same" || v === "skipped" || !r ? {} : { differs: r.differs, calls: { missing: r.seen.missing, extra: r.seen.extra, changed: r.seen.changed, unknown: r.seen.unknown }, error: r.error }) }; }),
     causes: f?.causes.map((x) => ({
       requests: x.tests.map(name), uncommitted: x.commit || x.between ? undefined : true, commit: x.commit?.sha, title: x.commit?.subject, author: x.commit?.author, at: x.commit?.at,
-      between: x.between?.map((m) => m.sha), proven: x.proven, lines: x.hunks.map((h) => ({ file: h.file, line: h.at, was: h.was, now: h.now, words: h.words })), why: told(stories.get(x)?.changed), whyBefore: told(stories.get(x)?.before),
+      between: x.between?.map((m) => m.sha), proven: x.proven, lines: x.hunks.map((h) => ({ file: h.file, line: h.at, was: h.was, now: h.now, words: h.words })), why: told(stories.get(x)?.changed), whyBefore: told(stories.get(x)?.before), comment: stories.get(x)?.comment,
     })),
     outside: f?.outside.map((o) => ({ requests: o.tests.map(name), why: o.why, hints: o.hints })),
     searched: f && { commits: f.commits, runs: f.ran, ms: f.ms },

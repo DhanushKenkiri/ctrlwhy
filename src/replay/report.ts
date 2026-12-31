@@ -86,10 +86,11 @@ export function cause(x: Cause, story: Story | undefined, tests: Test[], c: Pain
   }
   // Somebody looked at this answer before and said what for.
   const agreed = x.tests.flatMap((n) => tests.find((t) => t.n === n)!.r.accepted || []).filter((a) => a.why).pop();
-  if (story?.before && story.before.commit.sha !== x.commit?.sha) {
-    const b = story.before;
-    out.push("", `  ${c.bold("Why it was that way:")} ${c.teal(b.commit.sha.slice(0, 7))} ${b.title} ${c.dim(who(b.commit, b.pr))}`, ...quote(b, c));
-    if (!b.quote && !b.words && !agreed) out.push(c.dim("  Nobody wrote down a reason."));
+  const b = story?.before && story.before.commit.sha !== x.commit?.sha ? story.before : undefined, note = story?.comment;
+  if (b || note) {
+    out.push("", `  ${c.bold("Why it was that way:")}${b ? ` ${c.teal(b.commit.sha.slice(0, 7))} ${b.title} ${c.dim(who(b.commit, b.pr))}` : ""}`, ...(b ? quote(b, c) : []));
+    if (note) out.push(`  ${c.dim("“")}${clip(note.text, 320)}${c.dim(`”  comment in ${note.file}:${note.line}`)}`);
+    else if (!b!.quote && !b!.words && !agreed) out.push(c.dim("  Nobody wrote down a reason."));
   }
   if (agreed) out.push("", `  ${c.bold("The recorded answer was accepted")} ${c.dim(ago(agreed.at))}`, `  ${c.dim("“")}${clip(agreed.why!, 320)}${c.dim("”")}`);
   return out;
@@ -160,8 +161,8 @@ export function junit(tests: Test[], run: JUnitRun): string {
 export function annotations(f: Found, stories: Map<Cause, Story>, tests: Test[]): string[] {
   const esc = (s: string): string => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   return f.causes.flatMap((x) => x.hunks.slice(0, 3).map((h) => {
-    const t = tests.find((y) => y.n === x.tests[0])!, r = x.results.get(t.n)!, b = stories.get(x)?.before;
-    const text = [`${t.r.request}: ${explain(r, 2).join("; ")}`, x.tests.length > 1 ? `${x.tests.length} recorded requests changed.` : "", b?.quote || b?.words ? `Why it was that way: "${clip((b.quote?.text || b.words)!.replace(/\s+/g, " "), 200)}" (${b.commit.author}, ${b.commit.sha.slice(0, 7)})` : ""].filter(Boolean).join("\n");
+    const t = tests.find((y) => y.n === x.tests[0])!, r = x.results.get(t.n)!, b = stories.get(x)?.before, note = stories.get(x)?.comment;
+    const text = [`${t.r.request}: ${explain(r, 2).join("; ")}`, x.tests.length > 1 ? `${x.tests.length} recorded requests changed.` : "", b?.quote || b?.words ? `Why it was that way: "${clip((b.quote?.text || b.words)!.replace(/\s+/g, " "), 200)}" (${b.commit.author}, ${b.commit.sha.slice(0, 7)})` : "", note ? `The comment there said: "${clip(note.text, 200)}" (${note.file}:${note.line})` : ""].filter(Boolean).join("\n");
     return `::error file=${h.file},line=${Math.max(1, h.at)},title=${esc("This line changes an answer").replace(/,/g, "%2C")}::${esc(text)}`;
   }));
 }
