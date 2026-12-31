@@ -49,6 +49,16 @@ describe("when two answers are the same", () => {
     assert.deepEqual(differs({ id: mine, parent: mine }, { id: randomUUID(), parent: randomUUID() }), ["parent"]);
   });
 
+  it("sees another word next to something that looks made up", () => {
+    assert.deepEqual(differs({ code: "summer-Offer24", next: "Bearer x1Y2z3-A4b5C6-myT" }, { code: "winter-Offer25", next: "Bearer q9W8e7-R6t5Y4-kLp" }), ["code"]);
+    assert.deepEqual(differs({ image: "shop-API-v1.20.3-x64", file: "/files/app/2026-01-05/a.csv", ref: "ORD.2026-01.77-a" }, { image: "shop-API-v1.21.0-x64", file: "/files/app/2026-01-06/a.csv", ref: "ORD.2026-02.78-a" }), ["image", "file", "ref"]);
+    // What looks made up is the same in both, so the rest isn't chance.
+    assert.deepEqual(differs({ css: "card-module__x7Kd9Q__big", page: "/o/V1StGXR8Z5/items/2" }, { css: "card-module__x7Kd9Q__small", page: "/o/V1StGXR8Z5/items/3" }), ["css", "page"]);
+    assert.deepEqual(differs({ id: "req_V1StGXR8Z5jdHi", sid: "s%3AV1StGXR8Z5jdHi.x7Kd9QmyTb21" }, { id: "req_x7Kd9QmyTb21aa", sid: "s%3Aq9W8e7R6t5Y4kL.a1B2c3D4e5F6" }), []);
+    // Made by chance once in 50,000: a word of three or four letters at the same place in both.
+    assert.deepEqual(differs({ a: "yafa_VAXnhrAJbtNX8nH0GAg", b: "Igux-J9t60c0BfqyCVPiHNbe" }, { a: "Iqru-qsfqxttM451jlCmQQZt", b: "Aswp-xezYqZe9mMTnfXE7TqZ" }), []);
+  });
+
   it("accepts a short code only when it was learned", () => {
     assert.deepEqual(differs({ code: "qzKqqr" }, { code: "h3Lm0a" }), ["code"]);
     assert.deepEqual(differs({ code: "qzKqqr", link: "http://localhost/qzKqqr" }, { code: "h3Lm0a", link: "http://localhost/h3Lm0a" }, { made: ["qzKqqr"] }), []);
@@ -89,6 +99,22 @@ describe("when two answers are the same", () => {
     assert.deepEqual(of({ duration: 10, time: "10:30", took: 4000, runtime: 11, timeout: 12 }), []);
     assert.deepEqual(of({ took: 9 }, [{ rows: [["9"]] }]), []);
     assert.deepEqual(R.durations({ calls: [], response: { headers: { "x-response-time": "3.1ms", "content-type": "text/html" } }, took: 5 }), ['headers["x-response-time"]'].map((x) => x.replace('["x-response-time"]', ".x-response-time")));
+  });
+
+  it("knows a script again that a build gave a new name", () => {
+    const page = (...files) => ({ html: `<head>${files.map((f) => `<script src="${f}"></script>`).join("")}</head><b>3 mugs</b>` });
+    for (const [was, now] of [["/_next/static/chunks/2fd93-3d8cbm2.css", "/_next/static/chunks/23miw6nz5xgo3.css"], ["/assets/index-DiwrgTda.js", "/assets/index-BcVx81mn.js"], ["/static/js/main.4f0a9b8c.chunk.js", "/static/js/main.90ab12cd.chunk.js"], ["/_next/static/chunks/app_page_module_0d13ds390qlwh.css", "/_next/static/chunks/app_page_module_1xium-2iee4oa.css"], ["/_next/static/chunks/turbopack-_0fchecvzksp84._.js", "/_next/static/chunks/turbopack-0fchecvzksp84._.js"]]) {
+      assert.deepEqual(differs(page(was, "/assets/a.js"), page(now, "/assets/a.js")), [], was);
+      const s = new R.Same(), [d] = s.compare(page(was), { html: page(now).html.replace("3 mugs", "4 mugs") });
+      assert.equal(d.now, page(was).html.replace("3 mugs", "4 mugs"));      // only what is really another text is shown
+    }
+    for (const [was, now] of [["/assets/index-DiwrgTda.js", "/assets/about-BcVx81mn.js"], ["/assets/jquery-3.6.0.min.js", "/assets/jquery-3.7.1.min.js"], ["/assets/app-20260101.js", "/assets/app-20260102.js"], ["/assets/theme-light.css", "/assets/theme-brown.css"], ["/_next/static/chunks/app_home_0d13ds390qlwh.css", "/_next/static/chunks/app_user_1xium-2iee4oa.css"]]) assert.deepEqual(differs(page(was), page(now)), ["html"], was);
+    assert.deepEqual(differs(page("/assets/index-DiwrgTda.js"), page("/assets/index-DiwrgTda.js", "/assets/more-BcVx81mn.js")), ["html"]);
+    // Classes that are named after the folder: always the same one for the same one.
+    const c = (a, b, size = "big") => `<p class="page-module__${a}__${size}">Hi</p><i class="page-module__${b}__big"></i>`;
+    assert.equal(R.renamed(c("E0kJGG", "E0kJGG"), c("_g5b0a", "_g5b0a")), c("E0kJGG", "E0kJGG"));
+    assert.equal(R.renamed(c("E0kJGG", "E0kJGG"), c("_g5b0a", "AOvX-q")), c("_g5b0a", "AOvX-q"));
+    assert.deepEqual(differs({ html: c("E0kJGG", "E0kJGG") }, { html: c("_g5b0a", "_g5b0a", "small") }), ["html"]);
   });
 
   it("opens JSON that is kept in a string", () => {

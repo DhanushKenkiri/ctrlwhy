@@ -24,8 +24,31 @@ export function shape(s: string): Shape {
   return TOKEN.test(s) && looksRandom(s) ? "token" : "";
 }
 
-/** Random text jumps between small letters, capitals and digits all the time. "product-image-2026" does not. */
+/** "summer-Offer24" and "winter-Offer25" look as random as a token, but chance doesn't write a word in the same place twice. */
+function otherWord(a: string, b: string): boolean {
+  const word = /^[A-Za-z][a-z]{3,}$/, small = /^[a-z]{4,}$/, x = a.split(/[^A-Za-z0-9]/), y = b.split(/[^A-Za-z0-9]/);
+  const wordy = (s: string, parts: string[]): boolean => parts.reduce((n, p) => n + (word.test(p) ? p.length : 0), 0) * 3 >= s.length;
+  const differ = (w: RegExp): boolean => x.some((p, i) => p !== y[i] && w.test(p) && w.test(y[i] || ""));
+  return x.length > 1 && (differ(small) || (differ(word) && wordy(a, x) && wordy(b, y)));
+}
+
+/** "card-x7Kd9Q-big" and "card-x7Kd9Q-small": what looks random is the same in both, so the rest was not made up. */
+function besideRandom(a: string, b: string): boolean {
+  const inWord = (c: string | undefined): boolean => /[A-Za-z0-9]/.test(c || ""), most = Math.min(a.length, b.length);
+  let p = 0, s = 0;
+  while (p < most && a[p] === b[p]) p++;
+  while (p > 0 && inWord(a[p - 1])) p--;
+  while (s < most - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  while (s > 0 && inWord(a[a.length - s])) s--;
+  const plain = /^(?:[A-Z]?[a-z]+|[A-Z]+|\d{1,6})$/;
+  return p + s > 0 && plain.test(a.slice(p, a.length - s)) && plain.test(b.slice(p, b.length - s)) && (MIXED.test(a.slice(0, p)) || MIXED.test(a.slice(a.length - s)));
+}
+
+const VERSION = /(?:^|[^A-Za-z0-9])v?\d{1,4}\.\d{1,4}\.\d{1,4}(?![A-Za-z0-9])/;
+const MIXED = /[a-z][A-Z\d]|[A-Z]\d|\d[A-Za-z]|[A-Z]{2}[a-z]/;
+/** Random text jumps between small letters, capitals and digits all the time. "/images/shop-2026-01.js" does so only at its signs. */
 function looksRandom(s: string): boolean {
+  if (!MIXED.test(s) || VERSION.test(s)) return false;
   let jumps = 0, digits = 0, prev = -1;
   for (const ch of s) {
     const c = ch >= "a" && ch <= "z" ? 0 : ch >= "A" && ch <= "Z" ? 1 : ch >= "0" && ch <= "9" ? 2 : 3;
@@ -119,6 +142,40 @@ function swap(s: string, map: Array<[string, string]>): string {
   return s;
 }
 
+const BUILT = /(?:\/_next\/static\/|(?<![A-Za-z0-9])static\/(?:chunks|css|js|media)\/|\/_nuxt\/|\/_astro\/|\/assets\/)(?:[\w.@%~()[\]-]+\/)*([\w.@%~()[\]-]+)\.(?:js|mjs|css)\b/g;
+const NAMED = /^[a-z]{3,}[-._]/i;     // "index-…" and "about-…" are two files
+const MODULE = /-module__([\w-]{6})__/g;                  // Turbopack puts a hash of the folder in the names of classes
+/** Not a word, nor a date or a version: another jquery-3.6.0.min.js is a change. */
+const looksHashed = (s: string): boolean => s.length >= 8 && /[a-z]/i.test(s) && !/\d\.\d/.test(s) && (/\d/.test(s) || (/[a-z]/.test(s) && /[A-Z]/.test(s)));
+/** "page-4f0a9b8c7d6e5f4a" and "page-90ab12cd34ef56a7" are one file, before and after a change. A hash can have a "-" in it too. */
+function sameFile(x: string, y: string): boolean {
+  if (x === y) return true;
+  const [a, b] = [x, y].map((s) => s.replace(/(^|-)_/g, "$1"));
+  if (a.length !== b.length) return false;
+  let same = 0;
+  while (same < a.length && a[same] === b[same]) same++;
+  let i = Math.min(same, a.length - 8);
+  while (i > 0 && !/[-._]/.test(a[i - 1])) i--;
+  return a === b || (i >= 0 && looksHashed(a.slice(i)) && looksHashed(b.slice(i)) && !(NAMED.test(a.slice(i)) && NAMED.test(b.slice(i))));
+}
+/** Bundlers name a file after what is in it, so every change to a script renames it in all pages. Gives `now` the names of `was`. */
+export function renamed(was: string, now: string): string {
+  const swap = (names: RegExp, same: (a: RegExpMatchArray, b: RegExpMatchArray) => boolean): void => {
+    const a = [...was.matchAll(names)], b = a.length ? [...now.matchAll(names)] : [], to = new Map<string, string>(), from = new Map<string, string>();
+    if (!a.length || a.length !== b.length) return;
+    for (const [i, x] of a.entries()) {
+      const y = b[i][0];
+      if (!same(x, b[i]) || (to.get(x[0]) ?? y) !== y || (from.get(y) ?? x[0]) !== x[0]) return;
+      to.set(x[0], y); from.set(y, x[0]);
+    }
+    now = now.replace(names, (y) => from.get(y)!);
+  };
+  const folder = (m: RegExpMatchArray): string => { const i = m[0].lastIndexOf(m[1]); return m[0].slice(0, i) + m[0].slice(i + m[1].length); };
+  swap(BUILT, (a, b) => folder(a) === folder(b) && sameFile(a[1], b[1]));
+  swap(MODULE, () => true);
+  return now;
+}
+
 export class Same {
   /** Everything the request and the databases said. A value from here is never made up. */
   private given = new Set<string>();
@@ -150,7 +207,7 @@ export class Same {
     if (x !== undefined && y !== undefined) return !this.compare(x, y).length && this.pairs.add(was, now);
     if (ka === "token" && kb === "token" && this.pairs.trying(() => this.piece(was, now))) return true;
     const la = unescaped(was).length, lb = unescaped(now).length;
-    if (ka && kb && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(la - lb) <= (ka === "token" || kb === "token" ? 8 : 0)) {
+    if (ka && kb && !otherWord(was, now) && !besideRandom(was, now) && (ka === kb || (ka !== "uuid" && kb !== "uuid")) && Math.abs(la - lb) <= (ka === "token" || kb === "token" ? 8 : 0)) {
       return fresh && this.pairs.add(was, now);
     }
     // Something made up inside a longer text: "/orders/3f0c…/receipt", "sid=…; Path=/".
@@ -174,6 +231,7 @@ export class Same {
   compare(was: Json | undefined, now: Json | undefined, at = "", out: Difference[] = [], max = 200, varies?: string[]): Difference[] {
     if (out.length >= max || was === now || varies?.includes(at)) return out;
     if (typeof was === "string" && typeof now === "string") {
+      now = renamed(was, now);
       if (!this.text(was, now) && !this.embedded(was, now)) out.push({ at, was, now });
     } else if (typeof was === "number" && typeof now === "number") {
       const a = timeOf(was), b = timeOf(now);
