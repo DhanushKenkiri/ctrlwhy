@@ -66,6 +66,9 @@ export function troubleLines(t: Trouble | undefined): string[] {
   return t ? [t.message, ...(t.file ? [`  at ${t.in ? `${t.in}  ` : ""}${t.file}:${t.line}`] : [])] : [];
 }
 
+/** "body.total" is "total". The fields of a gRPC message have numbers: [1].4.1 */
+const place = (at: string): string => at.replace(/^body\.?/, "").replace(/\["(\d+)"\]/g, ".$1").replace(/\.\$(?:double|float|int|fixed\d+)$/, "").replace(/^\./, "");
+
 /** The differences as short lines: what was, what is now. `was`: what was recorded. */
 export function explain(res: Result, max = 6): string[] {
   const out: string[] = [];
@@ -81,7 +84,7 @@ export function explain(res: Result, max = 6): string[] {
     return out;
   }
   const more = (n: number, what: string): void => { if (n > 0) out.push(`… and ${n} more ${what}`); };
-  for (const d of res.differs.slice(0, max)) out.push(`${/^body(?:\.\$text)?$/.test(d.at) ? "the text" : d.at.replace(/^body\.?/, "")}   ${pair(d.was, d.now)}`);
+  for (const d of res.differs.slice(0, max)) out.push(`${/^body(?:\.\$text)?$/.test(d.at) ? "the text" : place(d.at)}   ${pair(d.was, d.now)}`);
   more(res.differs.length - max, "differences");
   // The answer is the news. What was asked on the way to it only helps when it is short.
   out.push(...few(calls(res.seen, 50), res.differs.length ? 4 : max * 2));

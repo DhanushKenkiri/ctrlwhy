@@ -76,7 +76,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     else if (n.t === "call") { place(n); if (n.n) calls.set(n.n, [...(calls.get(n.n) || []), n.call]); else boot.push(n.call); }
     else if (n.t === "exchange") {
       if (!o.assets && (ASSET.test(n.request.split(" ")[1].split("?")[0]) || DEV.test(n.request.split(" ")[1]))) { assets++; return; }
-      const r: Recording = { request: n.request, headers: n.headers, body: n.body, calls: [], response: n.response, at: n.at, took: n.took, port: n.port };
+      const r: Recording = { request: n.request, headers: n.headers, body: n.body, calls: [], response: n.response, at: n.at, took: n.took, port: n.port, http: n.http };
       list.push({ n: n.n, r });
       r.calls = calls.get(n.n) || [];
       calls.set(n.n, r.calls);

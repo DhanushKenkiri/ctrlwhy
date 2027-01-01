@@ -7,7 +7,7 @@ And where it can be wrong.
 `ctrlwhy record npm start` starts your command with one extra file loaded into Node (`NODE_OPTIONS=--require`). That file
 
 - listens to the requests that reach your HTTP server and to the answers it gives,
-- reads along on every connection your app opens, and understands the PostgreSQL, MySQL, MongoDB, Redis and HTTP/1.1
+- reads along on every connection your app opens, and understands the PostgreSQL, MySQL, MongoDB, Redis, HTTP and gRPC
   protocols well enough to write down each question and its answer,
 - does the same inside Prisma's query engine and SQLite, which don't use a connection,
 - knows which question belongs to which request, also when many run at once (Node's `AsyncLocalStorage`). What a request goes on

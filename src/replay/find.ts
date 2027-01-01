@@ -20,6 +20,7 @@ const READS: Record<string, RegExp> = {
   redis: /^(?:GET|MGET|HGET|HMGET|HGETALL|HKEYS|HVALS|HLEN|HEXISTS|EXISTS|TTL|PTTL|TYPE|STRLEN|GETRANGE|KEYS|SCAN|HSCAN|SSCAN|ZSCAN|SMEMBERS|SISMEMBER|SMISMEMBER|SCARD|LRANGE|LLEN|LINDEX|ZRANGE\w*|ZREVRANGE\w*|ZSCORE|ZMSCORE|ZCARD|ZCOUNT|ZRANK|ZREVRANK|XRANGE|XREVRANGE|XLEN|XINFO\b.*|XREAD|PING|DBSIZE|TIME|SCRIPT EXISTS|SCRIPT LOAD|JSON\.GET|JSON\.MGET|FT\.SEARCH)$/i,
   http: /^(?:GET|HEAD|OPTIONS) /,
   dns: /^/,
+  grpc: /\/(?:Batch|Run|Stream)?(?:Get|List|Read|Search|Find|Fetch|Look[uU]p|Query|Count|Check|Describe|Watch|Show|Listen)/,
   prisma: /^(?:find|aggregate|groupBy|count|begin|dmmf)/,
   mongodb: /^(?:find|aggregate|count|distinct|getMore|listCollections|listIndexes|hello|ping|killCursors|explain)\b/,
 };
@@ -92,7 +93,7 @@ const thing = (c: Asked): string => {
     const s = squeeze(c.ask).toLowerCase();
     return `${s.split(" ")[0]} ${s.match(/\b(?:from|into|update|table)\s+(?:only\s+)?["`]?([\w."`]+)/)?.[1] || ""}`.replace(/["`]/g, "");
   }
-  if (c.to === "mongodb" || c.to === "prisma" || c.to === "dns") return c.ask;
+  if (c.to === "mongodb" || c.to === "prisma" || c.to === "dns" || c.to === "grpc") return c.ask;
   return `${c.ask} ${Array.isArray(c.with) ? String(c.with[0]).split(":")[0] : ""}`;
 };
 

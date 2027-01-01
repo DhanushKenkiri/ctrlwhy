@@ -2,6 +2,14 @@
 
 ## Next
 
+- **HTTP/2, and `fetch` on Node 26.** Since Node 26, `fetch` speaks HTTP/2 with every service that can. 0.7.0 doesn't hear that, so
+  a request that fetches something over https can't be replayed there. Now it is recorded, whether it goes through `fetch`, undici,
+  axios, got, the HTTP/2 handler of the AWS SDK or `node:http2`. A recording made on Node 24 also works on Node 26, and the other way round.
+- **gRPC.** Calls with `@grpc/grpc-js` are recorded and replayed: with one answer or a stream of them, with errors, metadata and
+  deadlines, and subscriptions that stay open. The messages are readable in the file, with the numbers of their fields. Your app
+  can also be the gRPC or HTTP/2 service itself. Not yet: calls to another service that talk in both directions.
+- An app that only listens on `::1` can be tested. `listen(3000, "localhost")` does that on some computers.
+- `statusText` of a recorded service is what it was. It was "OK" in every replay, also for a 404.
 - **Monorepos.** `ctrlwhy record npm start -w api` works, and so do `pnpm --filter`, `yarn workspace`, `turbo run … --filter` and
   a script at the top that passes it on. The recording goes into the app's own folder. If the app uses other packages of the
   repository as built files, those are built again for every commit. Before, a change in such a package went unnoticed: the

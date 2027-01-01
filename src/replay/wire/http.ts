@@ -1,5 +1,6 @@
 // HTTP/1.1 calls the app makes to other services.
 import { createHash } from "node:crypto";
+import { STATUS_CODES } from "node:http";
 import { packBody, unpackBody, type Answer, type Json, type Obj } from "../format";
 import type { Actor, Context, Heard, Listener, Stage, Wire } from "./wire";
 
@@ -121,12 +122,27 @@ export function hideInBody<T extends Json | undefined>(v: T): T {
 const decode = (s: string): string => { try { return decodeURIComponent(s); } catch { return s; } };
 const DROP = new Set(["date", "connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "set-cookie", "alt-svc", "nel", "report-to", "strict-transport-security", "via", "cf-ray"]);
 
+/** The same whichever version of HTTP it went over, so a recording made with one can be replayed with the other. */
+export const askOf = (method: string, url: string, body: Buffer, type = "", encoding = ""): { ask: string; args?: Json } => ({ ask: `${method} ${hideInUrl(url)}`, args: hideInBody(packBody(body, type, encoding)) });
+
+export function answerOf(status: number, all: Iterable<[string, string]>, body: Buffer, reason = ""): Answer {
+  const headers: Obj = {};
+  let encoding = "";
+  for (const [k, v] of all) {
+    if (k === "content-encoding") encoding = v;
+    if (!DROP.has(k)) headers[k] = hideInBody(k in headers ? `${String(headers[k])}, ${v}` : v);
+  }
+  return { status, ...(reason && reason !== STATUS_CODES[status] ? { reason } : {}), headers, body: hideInBody(packBody(body, String(headers["content-type"] || ""), encoding)) };
+}
+
 function toAsk(m: Message, host: string, secure: boolean): { ask: string; args?: Json } {
   const [method, target] = m.first.split(" ");
   const h = (k: string): string => m.headers.find(([n]) => n === k)?.[1] || "";
   const url = /^https?:\/\//i.test(target) ? target : `${secure ? "https" : "http"}://${h("host") || host}${target}`;
-  return { ask: `${method} ${hideInUrl(url)}`, args: hideInBody(packBody(m.body, h("content-type"), h("content-encoding"))) };
+  return askOf(method, url, m.body, h("content-type"), h("content-encoding"));
 }
+
+export const NOWHERE = "This call is not in the Ctrl+Why recording.";
 
 export const http: Wire = {
   name: "http",
@@ -141,11 +157,8 @@ export const http: Wire = {
     const to = new Reader(true, (m) => {
       const q = waiting.shift();
       if (!q) return;
-      const headers: Obj = {};
-      for (const [k, v] of m.headers) if (!DROP.has(k)) headers[k] = hideInBody(v);
-      const type = String(headers["content-type"] || "");
-      const enc = m.headers.find(([k]) => k === "content-encoding")?.[1] || "";
-      const answer: Answer = { status: Number(m.first.split(" ")[1]), headers, body: hideInBody(packBody(m.body, type, enc)) };
+      const [, status, reason] = m.first.match(/^\S+ (\d+) ?(.*)$/) || [];
+      const answer = answerOf(Number(status), m.headers, m.body, reason);
       heard.call(q.ctx, { to: "http", ask: q.ask, with: q.args, answer: answer as unknown as Json });
     }, { noBody: () => Boolean(waiting[0]?.head), upgraded: () => heard.cannot("WebSocket") });
     return {
@@ -161,9 +174,9 @@ export const http: Wire = {
       const { ask, args } = toAsk(m, stage.host, stage.secure);
       const call = stage.find(latest, "http", ask, args);
       const a = call?.answer as unknown as Answer | undefined;
-      const body = a ? unpackBody(a.body) : Buffer.from("This call is not in the Ctrl+Why recording.");
+      const body = a ? unpackBody(a.body) : Buffer.from(NOWHERE);
       const status = a?.status ?? 501;
-      let head = `HTTP/1.1 ${status} ${a ? "OK" : "Not recorded"}\r\n`;
+      let head = `HTTP/1.1 ${status} ${a ? a.reason ?? STATUS_CODES[status] ?? "" : "Not recorded"}\r\n`;
       for (const [k, v] of Object.entries(a?.headers || {})) for (const x of Array.isArray(v) ? v : [v]) head += `${k}: ${String(x)}\r\n`;
       const bare = status === 204 || status === 304;
       if (!bare) head += `content-length: ${body.length}\r\n`;

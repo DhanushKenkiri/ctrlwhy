@@ -21,7 +21,7 @@ export type Note =
   | { t: "env"; names: string[]; mode?: string }
   | { t: "cut"; n: number; request: string }
   | { t: "call"; n: number; call: Call; line?: number; lost?: boolean; or?: number }
-  | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number }
+  | { t: "exchange"; n: number; request: string; headers: Obj; body?: Json; response: Answer; at: string; took: number; port: number; http?: 2 }
   | Result
   | { t: "died"; n: number; unknown?: Asked[] }
   | { t: "shut"; n: number }

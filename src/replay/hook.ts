@@ -4,6 +4,7 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as nodeHttp from "node:http";
+import type * as H2 from "node:http2";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -12,6 +13,7 @@ import { Finder, given, setsUp, type Asked, type Seen } from "./find";
 import { clean, Pairs, Same, type Difference } from "./same";
 import type { Trouble } from "./trouble";
 import { WIRES } from "./wire/all";
+import { hearHttp2, hearRequest, markHttp2, send2, watchServers } from "./wire/http2";
 import { notTheApp, watchNames } from "./names";
 import { DEV, ofNext } from "./next";
 import { watchPrisma } from "./prisma";
@@ -138,6 +140,39 @@ function incoming(this: nodeHttp.Server, original: (...a: unknown[]) => boolean,
   return flights.run(ctx, () => original.apply(this, args));
 }
 
+/** The same for a server that speaks HTTP/2, where a request is a stream. */
+function incoming2(server: nodeHttp.Server, original: (...a: unknown[]) => unknown, args: unknown[]): unknown {
+  const [event, stream, headers] = args as [string, H2.ServerHttp2Stream & { [RAW]?: true }, H2.IncomingHttpHeaders];
+  // Its clients may also speak HTTP/1.1 with it.
+  if (event === "listening" || event === "error" || (event === "request" && stream instanceof nodeHttp.IncomingMessage)) return incoming.call(server, original as (...a: unknown[]) => boolean, args);
+  if (event !== "stream" || stream[RAW]) return original.apply(server, args);
+  stream[RAW] = true;
+  if (headers[":method"] === "CONNECT") { if (mode === "record") say({ t: "cannot", what: "WebSocket connections" }); return original.apply(server, args); }
+  let ctx: Ctx;
+  if (mode === "replay") {
+    const n = Number(headers[HEADER]);
+    if (!current || !(n >= 0)) return original.apply(server, args);
+    delete headers[HEADER];
+    const raw = args[4] as string[] | undefined, i = raw ? raw.findIndex((h, k) => k % 2 === 0 && h === HEADER) : -1;
+    if (i >= 0) raw!.splice(i, 2);
+    ctx = current;
+  } else {
+    ctx = { n: ++count, at: realNow(), shift: 0 };
+    active.add(ctx);
+  }
+  const port = (stream.session?.socket.localPort) || 0;
+  hearRequest(stream, { ...headers } as never, (x) => {
+    if (mode === "replay") { if (x) answered?.(atHome(x.answer)); return; }
+    ctx.done = true;
+    active.delete(ctx);
+    if (!x) { say({ t: "cut", n: ctx.n, request: `${headers[":method"]} ${headers[":path"]}` }); return; }
+    if (!told) { told = true; say({ t: "env", names: Object.keys(process.env), mode: process.env.NODE_ENV }); }
+    say({ t: "exchange", n: ctx.n, request: x.request, headers: x.headers, body: x.body, response: x.answer, at: new Date(ctx.at).toISOString(), took: realNow() - ctx.at, port, http: 2 });
+  });
+  return flights.run(ctx, () => original.apply(server, args));
+}
+if (mode) watchServers((server, real, args) => incoming2(server as unknown as nodeHttp.Server, real, args));
+
 /** The status and headers as they went out, whichever way the app set them. */
 function readHead(res: nodeHttp.ServerResponse): { status: number; headers: Obj } {
   const text = String((res as unknown as { _header?: string })._header || "");
@@ -205,16 +240,25 @@ function fast(sock: net.Socket): Fast | null {
 /** Who asked. `lost`: nobody we know of, so it goes to the one request that is open, if there is one. `or`: it looks like work
  *  that an answered request goes on with, but a driver that is still at its last one would look the same: then it was this one. */
 interface Heard { ctx?: Ctx; lost?: boolean; or?: number }
+/** With a connection that several requests share, and a queue in front of it, nobody is sure. */
+function heardFrom(): Heard {
+  const store = flights.getStore(), open = asking();
+  return { ctx: calling(), lost: !store || store.done, or: store?.done && store !== open ? open?.n : undefined };
+}
 const TAP = Symbol("ctrlwhy.tap");
 let lines = 0;
 interface Tap { id: number; host: string; listener?: Listener; wire?: Wire; early: Array<[0 | 1, Buffer, Context]>; off?: boolean }
 type Tapped = net.Socket & { [TAP]?: Tap; [ACT]?: Acting; encrypted?: boolean };
 
+function asked(c: Heard | undefined, call: Call, line?: number): void {
+  if (!ofNext(call.ask, call.with)) say({ t: "call", n: c?.ctx?.n || 0, call, line, lost: c?.lost || undefined, or: c?.or });
+}
+
 function attach(sock: Tapped, tap: Tap): void {
   sock[TAP] = tap;
   const secure = Boolean(sock.encrypted);
   const heard = {
-    call: (ctx: Context, call: Call) => { if (ofNext(call.ask, call.with)) return; const c = ctx as Heard | undefined; say({ t: "call", n: c?.ctx?.n || 0, call, line: tap.id, lost: c?.lost || undefined, or: c?.or }); },
+    call: (ctx: Context, call: Call) => asked(ctx as Heard | undefined, call, tap.id),
     hello: (info: Json) => say({ t: "hello", host: tap.host, is: tap.wire!.name, info }),
     cannot: (what: string) => say({ t: "cannot", what }),
   };
@@ -229,7 +273,7 @@ function attach(sock: Tapped, tap: Tap): void {
   const hear = (side: 0 | 1, b: Buffer): void => {
     if (tap.off || sock[TAP] !== tap || !b.length) return;
     try {
-      const store = flights.getStore(), open = asking(), ctx: Heard = { ctx: calling(), lost: !store || store.done, or: store?.done && store !== open ? open?.n : undefined };
+      const ctx = heardFrom();
       if (!tap.listener) {
         tap.early.push([side, Buffer.from(b), ctx]);
         const port = Number(tap.host.split(":").pop());
@@ -265,6 +309,14 @@ function listenIn(): void {
   watchNames({ heard, who: asking });
   watchPrisma({ heard, who: calling });
   watchSqlite({ heard, who: calling });
+  const tapOf = (s: { socket: net.Socket }): Tap | undefined => { try { return (s.socket as Tapped)[TAP]; } catch { return undefined; } };
+  const ids = new WeakMap<object, number | undefined>();
+  hearHttp2({
+    who: heardFrom,
+    call: (who, call, s) => asked(who as Heard, call, ids.get(s)),
+    opened: (s) => { const t = tapOf(s); if (t) { ids.set(s, t.id); t.off = true; say({ t: "service", host: t.host, is: "http2" }); } },
+    cannot: (what) => say({ t: "cannot", what }),
+  });
   const listen = net.Server.prototype.listen as (...a: unknown[]) => net.Server;
   net.Server.prototype.listen = function (this: net.Server, ...a: unknown[]) { return notTheApp(() => listen.apply(this, a)); } as typeof net.Server.prototype.listen;
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
@@ -311,8 +363,14 @@ function hand(sock: Tapped & { [HELD]?: Buffer[] | null }, b: Buffer): void {
   }
 }
 
+/** HTTP/2 when that is what it was then, or the only thing the app speaks. */
+function agreed(offered: unknown, was: string | undefined): string | false {
+  const list = Array.isArray(offered) ? offered.map(String) : offered instanceof Uint8Array ? Buffer.from(offered).toString("latin1").split(/[\0-\x1f]/).filter(Boolean) : [];
+  return list.includes("h2") && (was === "http2" || list.length === 1) ? "h2" : list.length && list.includes("http/1.1") ? "http/1.1" : false;
+}
+
 /** A socket that is connected to nobody: what the app writes is answered from the recording. */
-function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): void {
+function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting, speaks?: unknown): void {
   const inContext = new AsyncResource("CTRLWHY");
   const acting: Acting = shared || { to: sock, stage: undefined as never };
   acting.to = sock;
@@ -361,7 +419,7 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
     Object.defineProperty(sock, k, { value: v, configurable: true });
   }
   if (secure) Object.assign(raw, {
-    encrypted: true, authorized: true, authorizationError: null, alpnProtocol: false, servername: host.split(":")[0],
+    encrypted: true, authorized: true, authorizationError: null, alpnProtocol: agreed(speaks, app.services[host]?.is), servername: host.split(":")[0],
     getPeerCertificate: () => ({ subject: { CN: host.split(":")[0] }, subjectaltname: `DNS:${host.split(":")[0]}` }), getCipher: () => ({ name: "TLS_AES_256_GCM_SHA384", version: "TLSv1.3" }), getProtocol: () => "TLSv1.3",
     getSession: () => undefined, isSessionReused: () => false, setServername() { /* nobody to tell */ }, getFinished: () => undefined, getPeerFinished: () => undefined, exportKeyingMaterial: (n: number) => Buffer.alloc(n), setMaxSendFragment: () => true,
   });
@@ -384,6 +442,7 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting): 
 }
 
 function playAll(): void {
+  markHttp2(() => flights.getStore());
   watchNames({ find: (ask, args) => look(flights.getStore(), "dns", ask, args) });
   watchPrisma({ find: (ask, args) => look(flights.getStore(), "prisma", ask, args) });
   watchSqlite({ find: (ask, args) => look(flights.getStore(), "sqlite", ask, args) });
@@ -404,7 +463,7 @@ function playAll(): void {
     const s = new net.Socket((all as { onread?: object }).onread ? { onread: (all as { onread?: object }).onread } as never : undefined) as Tapped;
     if (cb) s.once("secureConnect", cb);
     const under = all.socket;
-    pretend(s, under?.[ACT]?.stage.host || hostOf(all as never), true, under?.[ACT]);
+    pretend(s, under?.[ACT]?.stage.host || hostOf(all as never), true, under?.[ACT], (all as { ALPNProtocols?: unknown }).ALPNProtocols);
     return s;
   };
   // Metrics and logs sent over UDP go nowhere.
@@ -428,7 +487,8 @@ let tests: Array<{ n: number; r: Recording }> = [];
 let boot: Finder;
 let current: Ctx | null = null;
 let answered: ((a: Answer) => void) | null = null;
-const open = new Map<number, { port: number; secure: boolean; server: nodeHttp.Server }>();
+interface Door { port: number; host: string; secure: boolean; server: nodeHttp.Server }
+const open = new Map<number, Door>();
 let started = false;
 
 const finderOf = (ctx: Context): Finder => { const c = ctx as Ctx | undefined; return (c && c !== current && current ? current : c || current)?.finder || boot; };
@@ -446,7 +506,8 @@ function listening(server: nodeHttp.Server): void {
   const asked = (server as unknown as { [ASKED]?: number })[ASKED] || a.port;
   say({ t: "listening", port: asked });
   if (mode !== "replay") return;
-  open.set(asked, { port: a.port, secure: server instanceof https.Server, server });
+  // "localhost" can be ::1 alone, and then nobody is at 127.0.0.1.
+  open.set(asked, { port: a.port, host: /^(?:::|0\.0\.0\.0|)$/.test(a.address) ? "127.0.0.1" : a.address, secure: server instanceof tls.Server, server });
   const want = new Set(tests.map((t) => t.r.port).filter((p) => p !== undefined));
   const go = (after: number): void => { setTimeout(() => { if (!started) { started = true; void drive(); } }, after); };
   // It may use another port today than it did then, so a port that never opens is not waited for.
@@ -500,7 +561,7 @@ const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, m
 const LIMIT = Number(process.env.CTRLWHY_LIMIT) || 10_000;
 
 /** The server that got this request. With other ports today than then, the servers still open in the same order. */
-function doorOf(port: number | undefined): { port: number; secure: boolean } {
+function doorOf(port: number | undefined): Door {
   const gone = app.ports.filter((p) => !open.has(p)), fresh = [...open].filter(([p]) => !app.ports.includes(p));
   return open.get(port!) || fresh[gone.indexOf(port!)]?.[1] || [...open.values()][0];
 }
@@ -521,14 +582,16 @@ async function one(n: number, r: Recording, pairs: Pairs): Promise<Result> {
     answer = await new Promise<Answer>((ok, no) => {
       answered = ok;
       const timer = setTimeout(() => no(new Error(`No answer within ${LIMIT / 1000} s`)), LIMIT + r.took);
-      const q = (door.secure ? https : nodeHttp).request({
-        method, path: pairs.toNow(url), headers,
-        createConnection: () => {
-          const s = new net.Socket();
-          (realConnect as (...a: unknown[]) => net.Socket).call(s, { port: door.port, host: "127.0.0.1" });
-          return door.secure ? realTls({ socket: s, rejectUnauthorized: false }) : s;
-        },
-      }, (res) => { code = res.statusCode; res.on("error", () => {}); res.resume(); });
+      const createConnection = (): net.Socket => {
+        const s = new net.Socket();
+        (realConnect as (...a: unknown[]) => net.Socket).call(s, { port: door.port, host: door.host });
+        return door.secure ? realTls({ socket: s, rejectUnauthorized: false, ...(r.http === 2 ? { ALPNProtocols: ["h2"] } : {}) }) : s;
+      };
+      if (r.http === 2) {
+        send2(createConnection, door.secure, `${method} ${pairs.toNow(url)}`, { ...pairs.deep(r.headers) as Obj, [HEADER]: String(n) }, pairs.deep(r.body), (e) => { clearTimeout(timer); setTimeout(() => no(e || new Error("The app closed the connection without an answer")), 50); });
+        return;
+      }
+      const q = (door.secure ? https : nodeHttp).request({ method, path: pairs.toNow(url), headers, createConnection }, (res) => { code = res.statusCode; res.on("error", () => {}); res.resume(); });
       q.on("error", (e) => { setTimeout(() => no(e), 50); });
       q.on("close", () => setTimeout(() => { clearTimeout(timer); no(new Error(`The app's web server turned the request away${code ? ` with ${code}` : ""}`)); }, 50));
       q.end(body);

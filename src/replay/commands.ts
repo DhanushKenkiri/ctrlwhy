@@ -63,7 +63,7 @@ export async function recordCommand(argv: string[], c: Paint): Promise<number> {
     onAway: (what) => process.stdout.write(c.teal("done.\n") + c.dim(`Once more without ${what}, as in CI… `)),
   });
   if (!res.tests.length) {
-    line(c.coral(res.failed?.why || "Nothing was recorded.") + (res.failed ? "\n" + tailOf(res.failed.output, c) : c.dim(" No request reached the app while it was running.")));
+    line(c.coral(res.failed?.why || "Nothing was recorded.") + (res.failed ? "\n" + tailOf(res.failed.output, c) : res.cannot.length ? `\n${notYet(res.cannot, c)}` : c.dim(" No request reached the app while it was running.")));
     return 1;
   }
   if (res.failed) {

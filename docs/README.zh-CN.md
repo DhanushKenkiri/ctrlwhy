@@ -51,9 +51,10 @@ npx ctrlwhy why "POST /orders" total     # 是哪一行让 total 变成这个值
 | **ORM** | Prisma 4、6、7，TypeORM，Sequelize，Drizzle，Knex，Mongoose |
 | **框架** | Express、Fastify、NestJS、Next.js（`next start`，0.7.1 起也支持 `next dev`）、Hono、Koa |
 | **Monorepo** | npm、pnpm、yarn workspaces 和 Turborepo（0.7.1 起） |
-| **Node** | 18 及以上，JavaScript 或 TypeScript |
+| **其他服务** | HTTP API（fetch、undici、axios、got、node:http）；0.7.1 起支持 HTTP/2 和 gRPC（`@grpc/grpc-js`），你的应用本身也可以是 gRPC 服务 |
+| **Node** | 18 及以上，JavaScript 或 TypeScript。Node 26 的 `fetch` 走 HTTP/2，需要 0.7.1 |
 
-暂不支持 gRPC、对外的 HTTP/2、WebSocket 和 Kafka。只支持 Node：其他语言请用 [Keploy](https://github.com/keploy/keploy)。
+暂不支持 WebSocket、Kafka，以及对其他服务的双向流式 gRPC 调用。只支持 Node：其他语言请用 [Keploy](https://github.com/keploy/keploy)。
 
 ## 注意
 

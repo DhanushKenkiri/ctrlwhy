@@ -14,7 +14,7 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "packages", "remark", "next"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "packages", "remark", "next", "protobuf"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
 const R = createRequire(import.meta.url)(inside);
@@ -853,6 +853,163 @@ require("node:http").createServer(async (q, r) => { const v = await (q.url === "
   });
 });
 
+describe("services that speak HTTP/2, and gRPC", () => {
+  it("keep every message as it was, in a form people can read", () => {
+    const price = Buffer.alloc(9); price[0] = 9; price.writeDoubleLE(49.9, 1);
+    const item = Buffer.concat([Buffer.from("\x0a\x02a1\x12\x06gr\u00fcn!\x18\x05\x22\x09", "utf8"), price, Buffer.from("\x2a\x01x\x2a\x01y", "latin1")]);
+    assert.deepEqual(R.packMessage(item), { 1: "a1", 2: "gr\u00fcn!", 3: 5, 4: { 1: { $double: 49.9 } }, 5: ["x", "y"] });
+    // A name of nine letters in a message of its own starts with a line break and a tab. It is no text.
+    assert.deepEqual(R.packMessage(Buffer.from("\x0a\x0b\x0a\x09Alexander")), { 1: { 1: "Alexander" } });
+    assert.deepEqual(R.packMessage(Buffer.from([0x0a, 2, 0xff, 0xfe])), { 1: { $base64: "//4=" } });
+    // -1 takes ten bytes, and a number may be larger than JavaScript can count.
+    assert.deepEqual(R.packMessage(Buffer.from([8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1])), { 1: { $int: "-1" } });
+    assert.deepEqual(R.packMessage(Buffer.from([0x0d, 0xcd, 0xcc, 0xcc, 0x3d])), { 1: { $float: 0.1 } });
+    // Fields out of order, or no protobuf at all: nothing may get lost.
+    assert.deepEqual(R.packMessage(Buffer.from([16, 1, 8, 1])), { $base64: "EAEIAQ==" });
+    for (let i = 0; i < 3000; i++) { const b = randomBytes(i % 40); assert.ok(R.unpackMessage(R.packMessage(b)).equals(b), b.toString("hex")); }
+  });
+
+  it("give the words after a status back as they were", () => {
+    const line = (answer) => { let out = ""; R.http.act({ host: "x:80", secure: false, find: () => answer && { answer }, send: (b) => { out += b; } }).client(Buffer.from("GET /a HTTP/1.1\r\nhost: x\r\n\r\n")); return out.split("\r\n")[0]; };
+    assert.equal(line({ status: 404, headers: {} }), "HTTP/1.1 404 Not Found");
+    assert.equal(line({ status: 200, reason: "Fine", headers: {} }), "HTTP/1.1 200 Fine");
+    const heard = [], l = R.http.listen({ call: (_, c) => heard.push(c.answer) }, "x:80", false);
+    for (const words of ["404 Not Found", "404 Gone fishing"]) { l.client(Buffer.from("GET /a HTTP/1.1\r\nhost: x\r\n\r\n")); l.server(Buffer.from(`HTTP/1.1 ${words}\r\nvary: a\r\nvary: b\r\ncontent-length: 0\r\n\r\n`)); }
+    assert.deepEqual(heard, [{ status: 404, headers: { vary: "a, b" }, body: undefined }, { status: 404, reason: "Gone fishing", headers: { vary: "a, b" }, body: undefined }]);
+  });
+
+  it("are recorded, answered without them, and a wrong question is noticed", async () => {
+    const http2 = await import("node:http2"), dir = tempDir("http2");
+    const frame = (b) => { const h = Buffer.alloc(5); h.writeUInt32BE(b.length, 1); return Buffer.concat([h, b]); };
+    const text = (n, s) => Buffer.concat([Buffer.from([n * 8 + 2, Buffer.byteLength(s)]), Buffer.from(s)]);
+    let asked = 0, spoke;
+    const api = http2.createSecureServer({ ...PSK, pskCallback: () => Buffer.from(KEY, "hex") }, (q, s) => {
+      let b = "";
+      asked++; spoke = q.httpVersion;
+      q.on("data", (c) => { b += c; }).on("end", () => { s.writeHead(q.url === "/none" ? 404 : 200, { "content-type": "application/json", "x-trace": ["a", "b"] }); s.end(q.method === "HEAD" ? undefined : JSON.stringify({ did: q.method, got: b && JSON.parse(b), access_token: "abc123" })); });
+    });
+    const stock = http2.createServer();
+    stock.on("stream", (s, h) => {
+      const got = [];
+      asked++;
+      s.on("error", () => {});
+      s.on("data", (d) => got.push(d)).on("end", () => {
+        const sku = Buffer.concat(got).subarray(7).toString();
+        if (sku === "none") { s.respond({ ":status": 200, "content-type": "application/grpc", "grpc-status": "5", "grpc-message": "no%20such%20chair" }, { endStream: true }); return; }
+        s.respond({ ":status": 200, "content-type": "application/grpc", "x-region": "eu" }, { waitForTrailers: true });
+        s.on("wantTrailers", () => s.sendTrailers({ "grpc-status": "0", "x-cost": "3" }));
+        for (let i = 1; i < (h[":path"].endsWith("List") ? 4 : 2); i++) s.write(frame(text(1, `${sku} ${i}`)));
+        if (h[":path"].endsWith("Watch")) return;      // never comes to an end
+        s.end();
+      });
+    });
+    for (const s of [api, stock]) await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
+    const { port } = api.address(), door = stock.address().port;
+    const app = `const http2 = require("node:http2");
+const PSK = { ...${JSON.stringify(PSK)}, pskCallback: () => ({ psk: Buffer.from("${KEY}", "hex"), identity: "shop" }), checkServerIdentity: () => undefined };
+const api = http2.connect("https://127.0.0.1:" + process.env.API_PORT, PSK), stock = http2.connect("http://127.0.0.1:" + process.env.STOCK_PORT);
+const ask = (s, headers, body) => new Promise((ok, no) => {
+  const q = s.request(headers), got = [], all = {};
+  q.on("response", (h) => Object.assign(all, h)).on("trailers", (h) => Object.assign(all, h)).on("error", no).on("data", (d) => got.push(d)).on("end", () => setImmediate(() => ok({ all, body: Buffer.concat(got) })));
+  q.end(body);
+});
+const grpc = async (method, sku) => {
+  const head = Buffer.from([0, 0, 0, 0, sku.length + 2, 10, sku.length]), r = await ask(stock, { ":method": "POST", ":path": "/shop.Stock/" + method, "content-type": "application/grpc", te: "trailers" }, Buffer.concat([head, Buffer.from(sku)]));
+  const list = []; for (let b = r.body; b.length; b = b.subarray(5 + b.readUInt32BE(1))) list.push(b.toString("utf8", 7, 5 + b.readUInt32BE(1)));
+  return { list, status: r.all["grpc-status"], message: r.all["grpc-message"], region: r.all["x-region"], cost: r.all["x-cost"] };
+};
+let news = "";
+const watch = stock.request({ ":method": "POST", ":path": "/shop.Stock/Watch", "content-type": "application/grpc" });
+watch.on("data", (d) => { news += d.toString("utf8", 7); }).end(Buffer.from([0, 0, 0, 0, 5, 10, 3, 97, 108, 108]));
+const rest = async (method, path, body) => { const r = await ask(api, { ":method": method, ":path": path, "content-type": "application/json" }, body && JSON.stringify(body)); return [r.all[":status"], r.all["x-trace"], String(r.body).replace(/"access_token":"[^"]*"/, '"token"')]; };
+const routes = {
+  "/get": () => rest("GET", "/rates?x=1"), "/none": () => rest("GET", "/none"), "/head": () => rest("HEAD", "/rates"),
+  "/pay": () => rest("POST", "/pay", { amount: 5 }),
+  "/one": () => grpc("Get", "chair"), "/list": () => grpc("List", "table"), "/gone": () => grpc("Get", "none"), "/news": () => news,
+  "/both": () => Promise.all([grpc("Get", "a"), rest("GET", "/b"), grpc("Get", "c"), rest("GET", "/d")]),
+};
+require("node:http").createServer(async (q, r) => { const v = await Promise.resolve(routes[q.url]()).catch((e) => ({ error: e.message })); r.setHeader("content-type", "application/json"); r.end(JSON.stringify(v)); }).listen(process.env.APP_PORT);
+`;
+    fs.writeFileSync(path.join(dir, "app.js"), app);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (const u of ["/get", "/none", "/head", "/pay", "/one", "/list", "/gone", "/both", "/news"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\nawait new Promise((ok) => setTimeout(ok, 1100));\n`);
+    const { spawn } = await import("node:child_process");
+    const go = (...args) => new Promise((ok) => { let out = ""; const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, API_PORT: String(port), STOCK_PORT: String(door), APP_PORT: "0", NO_COLOR: "1", CTRLWHY_GITHUB: "off" } }); for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d; }); p.on("close", (code) => ok({ code, out })); });
+    const r = await go("record", "--with", "node traffic.mjs", "node", "app.js");
+    const before = asked;
+    assert.equal(spoke, "2.0");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /✓ 9 requests in \.ctrlwhy/, r.out);
+    assert.doesNotMatch(r.out, /can't be replayed|Not understood/);
+    const said = fs.readdirSync(path.join(dir, ".ctrlwhy", "requests")).sort().map((f) => JSON.parse(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", f), "utf8")));
+    assert.deepEqual(said.map((x) => x.calls.map((c) => c.ask.replace(String(port), "PORT"))), [
+      ["GET https://127.0.0.1:PORT/rates?x=1"], ["GET https://127.0.0.1:PORT/none"], ["HEAD https://127.0.0.1:PORT/rates"], ["POST https://127.0.0.1:PORT/pay"],
+      ["shop.Stock/Get"], ["shop.Stock/List"], ["shop.Stock/Get"], said[7].calls.map((c) => c.ask.replace(String(port), "PORT")), []]);
+    assert.equal(said[7].calls.length, 4);
+    assert.deepEqual(said[4].calls[0], { to: "grpc", ask: "shop.Stock/Get", with: { 1: "chair" }, answer: { status: 0, body: { 1: "chair 1" }, headers: { "x-region": "eu" }, trailers: { "x-cost": "3" } } });
+    assert.deepEqual(said[6].calls[0].answer, { status: 5, message: "no such chair" });
+    assert.deepEqual(said[5].calls[0].answer.body, [{ 1: "table 1" }, { 1: "table 2" }, { 1: "table 3" }]);
+    assert.match(said[3].calls[0].answer.body.access_token, /^hidden-/);
+    assert.deepEqual(said[3].calls[0].with, { amount: 5 });
+
+    for (const s of [api, stock]) s.close();
+    const t = await go("test");
+    assert.match(t.out, /✓ 9 requests: 9 the same/, t.out);
+    fs.writeFileSync(path.join(dir, "app.js"), app.replace("amount: 5", "amount: 6").replace(`grpc("Get", "chair")`, `grpc("Get", "couch")`));
+    const u = await go("test");
+    assert.equal(u.code, 1, u.out);
+    assert.match(u.out, /9 requests: 7 the same, 2 changed/, u.out);
+    assert.match(u.out, /\/pay +5 {2}→ {2}6/);
+    assert.match(u.out, /Stock\/Get +"chair" {2}→ {2}"couch"/);
+    assert.equal(asked, before, "nobody asked the services again");
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
+describe("an app that serves HTTP/2, or only listens on ::1", () => {
+  it("is recorded and tested like one with HTTP/1.1", async (t) => {
+    const dir = tempDir("serves2");
+    const six = await new Promise((ok) => { const s = net.createServer().on("error", () => ok(false)).listen(0, "::1", () => s.close(() => ok(true))); });
+    if (!six) t.diagnostic("no IPv6 here, so that part was not tried");
+    fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), http2 = require("node:http2"), { randomUUID } = require("node:crypto"), { AsyncLocalStorage } = require("node:async_hooks");
+const price = 5;
+const pages = (q, r) => { let b = ""; q.on("data", (d) => { b += d; }).on("end", () => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ url: q.url, over: q.httpVersion, got: b && JSON.parse(b), id: randomUUID(), price, mark: q.headers["x-ctrlwhy-request"] })); }); };
+const first = http2.createServer(pages), safe = http2.createServer().on("request", pages);
+const grpc = http2.createServer();
+grpc.on("stream", (s, h) => {
+  const got = [];
+  s.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
+  s.on("wantTrailers", () => s.sendTrailers({ "grpc-status": h[":path"].endsWith("None") ? "5" : "0" }));
+  s.on("data", (d) => got.push(d)).on("end", () => { if (!h[":path"].endsWith("None")) for (let i = 1; i <= 2; i++) s.write(Buffer.concat([Buffer.from([0, 0, 0, 0, 7, 8, price * i, 18, 3]), Buffer.concat(got).subarray(7)])); s.end(); });
+});
+const old = http.createServer(pages);
+first.listen(0, "127.0.0.1", () => safe.listen(0, "127.0.0.1", () => grpc.listen(0, "127.0.0.1", () => old.listen(0, ${six ? `"::1"` : `"127.0.0.1"`}, () => require("node:fs").writeFileSync("ports.json", JSON.stringify([first, safe, grpc, old].map((s) => s.address().port)))))));
+`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `import * as http2 from "node:http2"; import * as fs from "node:fs";
+let ports; while (!ports) try { ports = JSON.parse(fs.readFileSync("ports.json", "utf8")); } catch { await new Promise((ok) => setTimeout(ok, 20)); }
+const ask = (to, headers, body) => new Promise((ok, no) => { const s = http2.connect(to), q = s.request(headers); let b = ""; q.on("data", (d) => { b += d; }).on("error", no).on("end", () => { s.close(); ok(b); }); q.end(body); });
+await ask("http://127.0.0.1:" + ports[0], { ":path": "/plain" });
+await ask("http://127.0.0.1:" + ports[1], { ":path": "/pay", ":method": "POST", "content-type": "application/json" }, '{"amount":3}');
+await ask("http://127.0.0.1:" + ports[2], { ":path": "/shop.Stock/List", ":method": "POST", "content-type": "application/grpc" }, Buffer.from([0, 0, 0, 0, 5, 10, 3, 97, 98, 99]));
+await ask("http://127.0.0.1:" + ports[2], { ":path": "/shop.Stock/None", ":method": "POST", "content-type": "application/grpc" }, Buffer.from([0, 0, 0, 0, 0]));
+await (await fetch("http://" + ${six ? `"[::1]:"` : `"127.0.0.1:"`} + ports[3] + "/old")).text();
+`);
+    const r = run(dir, ["record", "--with", "node traffic.mjs", "node", "app.js"]);
+    assert.match(r.out, /✓ 5 requests in \.ctrlwhy/, r.out);
+    const said = fs.readdirSync(path.join(dir, ".ctrlwhy", "requests")).sort().map((f) => JSON.parse(fs.readFileSync(path.join(dir, ".ctrlwhy", "requests", f), "utf8")));
+    assert.deepEqual(said.map((x) => [x.request, x.http, x.response.body?.over]), [["GET /plain", 2, "2.0"], ["POST /pay", 2, "2.0"], ["POST /shop.Stock/List", 2, undefined], ["POST /shop.Stock/None", 2, undefined], ["GET /old", undefined, "1.1"]]);
+    assert.deepEqual([said[2].body, said[2].response.body, said[2].response.headers["grpc-status"]], [{ 1: "abc" }, [{ 1: 5, 2: "abc" }, { 1: 10, 2: "abc" }], "0"]);
+    assert.deepEqual([said[3].response.body, said[3].response.headers["grpc-status"]], [undefined, "5"]);
+    const again = run(dir, ["test"]);
+    assert.match(again.out, /✓ 5 requests: 5 the same/, again.out);
+    fs.writeFileSync(path.join(dir, "app.js"), fs.readFileSync(path.join(dir, "app.js"), "utf8").replace("price = 5", "price = 6"));
+    const u = run(dir, ["test"]);
+    assert.match(u.out, /5 requests: 1 the same, 4 changed/, u.out);
+    assert.match(u.out, /price {3}5 {2}→ {2}6/);
+    assert.match(u.out, /\[1\]\.1 {3}10 {2}→ {2}12/);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
 describe("work that goes on after the answer", () => {
   it("belongs to the request that started it, and one that brings the app down doesn't take the others with it", async () => {
     const dir = tempDir("later"), { spawn } = await import("node:child_process");
@@ -970,7 +1127,7 @@ describe("settings from .env", () => {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  it("make a recording work without the file, and say which secret is needed as it is", async () => {
+  it("make a recording work without the file, and say which secret is needed as it is", { skip: parseInt(process.versions.node, 10) < 20 && "node --env-file came with Node 20" }, async () => {
     const dir = tempDir("settings"), { spawn } = await import("node:child_process");
     fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), { createHmac } = require("node:crypto"), fs = require("node:fs");
 if (process.argv[2]) for (const l of (process.argv[2] === "must" || fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "").split("\\n")) { const [k, v] = l.split("="); if (k && !(k in process.env)) process.env[k] = v; }

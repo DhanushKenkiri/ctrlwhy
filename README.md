@@ -145,10 +145,11 @@ Tested by recording real apps, switching off their databases, and replaying:
 | **ORMs** | Prisma 4, 6 and 7, TypeORM, Sequelize, Drizzle, Knex |
 | **Frameworks** | Express, Fastify, NestJS, Next.js (`next start`, and from 0.7.1 `next dev`), Hono, Koa |
 | **Monorepos** | npm, pnpm and yarn workspaces, and Turborepo (from 0.7.1) |
-| **Other services** | HTTP APIs through fetch, undici, axios or node:http, and DNS |
-| **Node** | 18 and later. JavaScript or TypeScript, ESM or CommonJS |
+| **Other services** | HTTP APIs through fetch, undici, axios, got or node:http, and DNS. From 0.7.1 also over HTTP/2, and gRPC with `@grpc/grpc-js` |
+| **Your own app** | HTTP/1.1, and from 0.7.1 HTTP/2 and gRPC services |
+| **Node** | 18 and later. JavaScript or TypeScript, ESM or CommonJS. On Node 26, `fetch` needs 0.7.1: it uses HTTP/2 there |
 
-Not yet: gRPC, HTTP/2 calls to other services, WebSockets and Kafka. If your app uses one of them, `record`
+Not yet: WebSockets, Kafka, and gRPC calls to another service that talk in both directions. If your app uses one of them, `record`
 says so instead of failing later. [Tell us what you need](https://github.com/DhanushKenkiri/ctrlwhy/issues).
 
 ## In CI

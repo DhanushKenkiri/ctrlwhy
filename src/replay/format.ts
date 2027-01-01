@@ -6,7 +6,7 @@ export type Obj = { [k: string]: Json };
 
 /** One thing the app asked another service, and what it was told. */
 export interface Call {
-  to: string;           // postgres, mysql, redis, mongodb or http
+  to: string;           // postgres, mysql, redis, mongodb, http, grpc …
   ask: string;          // the SQL, the command, or "GET https://…"
   with?: Json;          // parameters, arguments or a request body
   answer: Json;
@@ -14,7 +14,8 @@ export interface Call {
   varies?: string[];    // what the app never sends the same way twice, such as a duration it logs
 }
 
-export interface Answer { status: number; headers: Obj; body?: Json }
+/** `reason`: the words after the status, when they are not the usual ones. */
+export interface Answer { status: number; reason?: string; headers: Obj; body?: Json }
 
 export interface Recording {
   request: string;      // "POST /orders"
@@ -29,6 +30,7 @@ export interface Recording {
   at: string;
   took: number;
   port?: number;
+  http?: 2;             // it came in over HTTP/2. The body of a gRPC call is its message, or a list of them
 }
 
 export interface App {
