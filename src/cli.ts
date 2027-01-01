@@ -473,6 +473,9 @@ async function doctor(flags: Flags): Promise<number> {
   return 0;
 }
 
+// `ctrlwhy test | head`: whoever was reading has had enough. The work goes on, and its exit code still counts.
+for (const s of [process.stdout, process.stderr]) s.on("error", (e: NodeJS.ErrnoException) => { if (e.code !== "EPIPE" && e.code !== "EOF") throw e; });
+
 main(process.argv.slice(2)).then((code) => {
   if (code >= 0) process.exitCode = code;
 }, (e: Error) => {

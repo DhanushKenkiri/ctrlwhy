@@ -93,8 +93,12 @@ export function explain(res: Result, max = 6): string[] {
 
 const few = (l: string[], max: number): string[] => (l.length > max + 1 ? [...l.slice(0, max), `… and ${l.length - max} more in what it asks and saves`] : l);
 
-export function calls(s: Seen, max = 4): string[] {
+export function calls(all: Seen, max = 4): string[] {
   const out: string[] = [];
+  // A driver asks for the columns of a statement before it runs it. When both are news, that is one piece of news.
+  const bare = (a: Asked): string => a.ask.replace(/^DESCRIBE /, "");
+  const once = <T>(list: T[], of: (x: T) => Asked): T[] => list.filter((x) => { const a = of(x); return bare(a) === a.ask || !list.some((y) => of(y).ask === bare(a)); });
+  const s: Seen = { ...all, unknown: once(all.unknown, (x) => x), changed: once(all.changed, (x) => x.now), missing: once(all.missing, (x) => x), extra: once(all.extra, (x) => x) };
   for (const a of [...s.unknown, ...(s.beside || [])].slice(0, max)) out.push(`not recorded   ${asked(a)}`);
   for (const c of s.changed.slice(0, max)) {
     const d = c.differs.length === 1 && c.differs[0].at !== "ask" ? `   ${pair(c.differs[0].was, c.differs[0].now)}` : "";

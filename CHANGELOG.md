@@ -8,6 +8,18 @@
 - **gRPC.** Calls with `@grpc/grpc-js` are recorded and replayed: with one answer or a stream of them, with errors, metadata and
   deadlines, and subscriptions that stay open. The messages are readable in the file, with the numbers of their fields. Your app
   can also be the gRPC or HTTP/2 service itself. Not yet: calls to another service that talk in both directions.
+- **libSQL.** Apps with `@libsql/client` or `libsql` and a database file, also through Drizzle, are recorded and replayed. Before,
+  nothing was recorded and nothing was said, and the test opened the real file while it said "no database". If your app uses it,
+  record once more. A Turso database over the network was not tried yet.
+- `record` says so when your app uses a database it can't hear, such as DuckDB, LevelDB or LMDB. It was silent about them. It also
+  says so when nothing could be recorded at all.
+- **A busy computer no longer fails a test.** Apps that turn requests away under load, with `@fastify/under-pressure`, `toobusy-js`
+  or `overload-protection`, answered 503 in a replay on a slow machine. With `toobusy-js` a pause between two recorded requests was
+  enough for that.
+- `ctrlwhy record … | head` no longer ends in an error, without a recording.
+- An app that takes too long to open a port is reported as that. It said "stopped by itself", because Ctrl+Why had stopped it. A
+  computer that went to sleep during a test doesn't use up the time, and an app that was killed from outside is reported with the
+  signal.
 - An app that only listens on `::1` can be tested. `listen(3000, "localhost")` does that on some computers.
 - `statusText` of a recorded service is what it was. It was "OK" in every replay, also for a 404.
 - **Monorepos.** `ctrlwhy record npm start -w api` works, and so do `pnpm --filter`, `yarn workspace`, `turbo run … --filter` and

@@ -141,7 +141,7 @@ Tested by recording real apps, switching off their databases, and replaying:
 | | |
 |---|---|
 | **Databases** | PostgreSQL, MySQL, MariaDB, MongoDB (also `mongodb+srv`), Redis, SQLite. With TLS or without |
-| **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, sqlite3, node:sqlite |
+| **Drivers** | pg, postgres.js, mysql2, mariadb, mongodb, mongoose, ioredis, redis, better-sqlite3, sqlite3, node:sqlite, and from 0.7.1 @libsql/client with a file |
 | **ORMs** | Prisma 4, 6 and 7, TypeORM, Sequelize, Drizzle, Knex |
 | **Frameworks** | Express, Fastify, NestJS, Next.js (`next start`, and from 0.7.1 `next dev`), Hono, Koa |
 | **Monorepos** | npm, pnpm and yarn workspaces, and Turborepo (from 0.7.1) |

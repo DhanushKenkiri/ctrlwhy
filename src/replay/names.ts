@@ -10,7 +10,7 @@ let quiet = 0;
 export function notTheApp<T>(f: () => T): T { quiet++; try { return f(); } finally { quiet--; } }
 
 /** `who`: the request that is asking now. An answer can arrive after that request is over, while another one is open. */
-export interface Names { heard?(call: Call, who?: unknown): void; who?(): unknown; find?(ask: string, args: Json | undefined): Call | undefined }
+export interface Names { heard?(call: Call, who?: unknown): void; who?(): unknown; find?(ask: string, args: Json | undefined): Call | undefined; cannot?(what: string): void; peek?(ask: string): Call | undefined }
 
 interface Told { error?: { message: string; code?: string }; told?: Json[] }
 

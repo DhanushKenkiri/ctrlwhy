@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import type { Call, Json, Obj } from "./format";
 import type { Names } from "./names";
+import { isLibsql, listenToLibsql, pretendLibsql } from "./libsql";
 import { listenToSqlite3, pretendSqlite3 } from "./sqlite3";
 
 type Fn = (...a: unknown[]) => unknown;
@@ -15,6 +16,7 @@ export const pack = (v: unknown): Json => {
   if (typeof v === "bigint") return { $bigint: String(v) };
   if (v instanceof Date) return v.getTime();
   if (v instanceof Uint8Array) return { $base64: Buffer.from(v).toString("base64") };
+  if (v instanceof ArrayBuffer) return { $base64: Buffer.from(v).toString("base64"), is: "ArrayBuffer" };
   if (Array.isArray(v)) return v.map(pack);
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pack(x)]));
   return v as Json;
@@ -24,13 +26,13 @@ export const unpack = (v: Json): unknown => {
   if (!v || typeof v !== "object") return v;
   if ("$nothing" in v) return undefined;
   if (typeof v.$bigint === "string") return BigInt(v.$bigint);
-  if (typeof v.$base64 === "string") return Buffer.from(v.$base64, "base64");
+  if (typeof v.$base64 === "string") { const b = Buffer.from(v.$base64, "base64"); return v.is === "ArrayBuffer" ? new Uint8Array(b).buffer : b; }
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, unpack(x)]));
 };
 
 const VERBS = ["run", "get", "all"];
 /** What a statement's columns() is asked as. No SQLite statement starts with this word, and it reads as what it is. */
-const describing = (sql: string): string => `DESCRIBE ${sql.trim()}`;
+export const describing = (sql: string): string => `DESCRIBE ${sql.trim()}`;
 export const args = (a: unknown[]): { with?: Json } => (a.length ? { with: a.map(pack) } : {});
 
 /** The statement as it is, with an ear on what it gives back. */
@@ -58,17 +60,25 @@ function listenTo(st: Any, sql: string, heard: (c: Call) => void): object {
   return me;
 }
 
-export const failed = (e: Error & { code?: string; errcode?: number; errno?: number }): Json => ({ error: { message: e.message, ...(e instanceof TypeError || e instanceof RangeError ? { kind: e.name } : {}), ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}), ...(e.errno ? { errno: e.errno } : {}) } });
+export const failed = (e: Error & { code?: string; errcode?: number; errno?: number; rawCode?: number; libsqlError?: boolean }): Json => ({ error: { message: e.message, ...(e instanceof TypeError || e instanceof RangeError ? { kind: e.name } : {}), ...(e.code ? { code: e.code } : {}), ...(e.errcode ? { errcode: e.errcode } : {}), ...(e.errno ? { errno: e.errno } : {}), ...(e.libsqlError ? { rawCode: e.rawCode ?? null, libsqlError: true } : {}) } });
 
 /** The same error again. "Too few parameter values" comes from the driver, not from SQLite: it has no code, and better-sqlite3's
  *  own class refuses to be made without one. */
-function again({ kind, ...e }: Obj, Own: ErrorClass): Error {
+export function again({ kind, ...e }: Obj, Own: ErrorClass): Error {
   const m = String(e.message);
   return Object.assign(kind === "TypeError" ? new TypeError(m) : kind === "RangeError" ? new RangeError(m) : typeof e.code === "string" ? new Own(m, e.code) : new Error(m), e);
 }
 
+const SETS = /^pragma\s+(?:\w+\.)?(?:application_id|auto_vacuum|automatic_index|cache_size|case_sensitive_like|cell_size_check|checkpoint_fullfsync|count_changes|defer_foreign_keys|encoding|foreign_keys|fullfsync|full_column_names|ignore_check_constraints|incremental_vacuum|legacy_alter_table|page_size|query_only|read_uncommitted|recursive_triggers|reverse_unordered_selects|short_column_names|synchronous|temp_store|trusted_schema|user_version|writable_schema)\s*[=(]/i;
+/** Does it give rows back? Only some settings answer when they are set: "PRAGMA journal_mode = WAL" does, "foreign_keys = ON" doesn't. */
+export function givesRows(text: string): boolean {
+  const sql = text.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "");
+  return /\breturning\b/i.test(sql) || /^(?:select|values|explain)\b/i.test(sql) || (/^pragma\b/i.test(sql) && !SETS.test(sql))
+    || (/^with\b/i.test(sql) && !/\b(?:(?:insert|replace)\s+(?:or\s+\w+\s+)?into|update\s+\S+\s+set|delete\s+from)\b/i.test(sql));
+}
+
 /** A statement that knows only what was recorded. */
-function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: () => ErrorClass; after?: () => void; database?: unknown }): object {
+export function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: () => ErrorClass; after?: () => void; database?: unknown }): object {
   const bound: unknown[] = [];
   const ask = (verb: string, a: unknown[]): unknown => {
     const what = verb === "columns" ? describing(sql) : sql;
@@ -82,7 +92,7 @@ function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: ()
     if (verb === "get") return "all" in got ? (unpack(got.all) as unknown[])[0] : undefined;
     return { changes: 0, lastInsertRowid: 0 };
   };
-  const reads = /^\s*(?:select|pragma|values|with|explain)\b|\breturning\b/i.test(sql);
+  const reads = givesRows(sql);
   const me: Any = { source: sql, sourceSQL: sql, expandedSQL: sql, reader: reads, readonly: reads && !/\breturning\b/i.test(sql), busy: false, database: o.database, columns: () => ask("columns", []) };
   for (const v of VERBS) me[v] = (...a: unknown[]) => ask(v, a);
   me.iterate = (...a: unknown[]) => (ask("all", a) as unknown[])[Symbol.iterator]();
@@ -91,7 +101,14 @@ function answerFor(sql: string, find: NonNullable<Names["find"]>, o: { error: ()
 }
 
 /** What `exec` of several statements leaves behind for db.inTransaction. */
-const opens = (sql: string, was: boolean): boolean => (/^\s*begin\b/i.test(sql) ? true : /^\s*(?:commit|end|rollback)\b(?!\s+to)/i.test(sql) ? false : was);
+export const opens = (sql: string, was: boolean): boolean => (/^\s*begin\b/i.test(sql) ? true : /^\s*(?:commit|end|rollback)\b(?!\s+to)/i.test(sql) ? false : was);
+
+/** Other databases that an app reaches through native code. What is asked there goes unheard, and that has to be said. */
+const ELSEWHERE: Array<[RegExp, string]> = [
+  [/\/@?duckdb[\w/.-]*\.node$/i, "DuckDB"], [/\/(?:classic-level|leveldown|rocksdb)\/[\w/.@+-]*\.node$/i, "LevelDB and RocksDB"], [/\/@?lmdb[\w/.@+-]*\.node$/i, "LMDB"],
+  [/\/(?:node-rdkafka|kafka-javascript)\/[\w/.-]*\.node$/i, "Kafka"], [/\/@?couchbase[\w/.-]*\.node$/i, "Couchbase"], [/\/msnodesqlv8\/[\w/.-]*\.node$/i, "SQL Server"],
+  [/\/oracledb\/[\w/.-]*\.node$/i, "Oracle"], [/\/realm\/[\w/.-]*\.node$/i, "Realm"], [/\/(?:odbc|ibm_db)\/[\w/.-]*\.node$/i, "ODBC"],
+];
 
 export function watchSqlite(o: Names): void {
   const dlopen = process.dlopen as Fn;
@@ -102,7 +119,12 @@ export function watchSqlite(o: Names): void {
       if (o.find) module.exports = pretendSqlite3(module.exports ?? {}, o.find); else listenToSqlite3(module.exports, o);
       return;
     }
-    if (!/better[_-]sqlite3(?:\.node|[\\/].*\.node)$/.test(String(file))) { dlopen.apply(this, a); return; }
+    if (!/better[_-]sqlite3(?:\.node|[\\/].*\.node)$/.test(String(file))) {
+      try { dlopen.apply(this, a); } catch (e) { if (!o.find || !/@libsql[\\/]/.test(String(file))) throw e; }
+      if (isLibsql(module.exports) || /@libsql[\\/]/.test(String(file))) module.exports = o.find ? pretendLibsql(module.exports as never, o.find, o.peek) : listenToLibsql(module.exports as never, o);
+      else { const what = ELSEWHERE.find(([name]) => name.test(String(file).replace(/\\/g, "/")))?.[1]; if (what) o.cannot?.(what); }
+      return;
+    }
     if (o.find) { module.exports = better(o.find); return; }
     dlopen.apply(this, a);
     const Real = module.exports?.Database as (new (...x: unknown[]) => Any) | undefined;

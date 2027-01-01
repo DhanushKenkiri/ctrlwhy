@@ -10,7 +10,7 @@ import { setsUp, writes } from "./find";
 import type { Result } from "./hook";
 import { allVaries, durations, faceless, madeUp, tellsNothing, valueAt } from "./same";
 import { DEV } from "./next";
-import { play, start, Tail, type Note } from "./run";
+import { patient, play, start, Tail, type Note } from "./run";
 import { envFiles, FILE, fromShell, settingsOf, standIns } from "./settings";
 import { pair, verdict } from "./test";
 import { build } from "./workshop";
@@ -22,6 +22,7 @@ export interface RecordOptions {
   from?: string;                 // where the command was typed, if the app is somewhere else: npm start -w api
   build?: string;
   with?: string;                 // a command that sends the requests; recording stops when it ends
+  patience?: number;             // how long the app may take to open a port, in ms
   add?: boolean;                 // keep what is there and add to it
   assets?: boolean;              // also keep style sheets, scripts and pictures
   onListening?: (port: number) => void;
@@ -92,12 +93,15 @@ export async function record(o: RecordOptions): Promise<Recorded> {
   const run = start(o.command, o.cwd, { CTRLWHY_HOOK: "record", CTRLWHY_OUT: out }, !o.with);
   let code: number | null | undefined;
   void run.exited.then((c) => { code = c; });
-  let stopped = false;
+  let stopped = false, late = false;
+  const patience = o.patience ?? 60_000;
   const onSignal = (): void => { stopped = true; };       // Ctrl+C reaches the app too; we stay to write the files
   process.on("SIGINT", onSignal);
   try {
     if (o.with) {
-      for (const until = Date.now() + 60_000; !ports.length && code === undefined && Date.now() < until; ) await sleep(50);
+      const wait = patient(patience);
+      while (!ports.length && code === undefined && !wait.over()) await sleep(50);
+      late = !ports.length && code === undefined;
       if (ports.length) {
         await sleep(200);
         const client = start(shell(o.with), o.from || o.cwd, { PORT: String(ports[0]), CTRLWHY_HOOK: undefined }, false);
@@ -133,7 +137,7 @@ export async function record(o: RecordOptions): Promise<Recorded> {
     node: process.version, tz: Intl.DateTimeFormat().resolvedOptions().timeZone, at: kept[0]?.at || new Date().toISOString(), ports, services,
   };
   const base = { dir, app, stale: built.stale, assets, same: before - kept.length, cut, cannot: [...cannot], results: new Map<number, Result>() };
-  if (!kept.length) return { ...base, tests: [], failed: busy && !ports.length ? { why: `Port ${busy} is already taken, maybe by the same app in another terminal. Stop that one, or start this one on another port.`, output: run.output() } : code !== undefined && !ports.length ? { why: `The app stopped before it was ready${code ? ` (exit code ${code})` : ""}.`, output: run.output() } : undefined };
+  if (!kept.length) return { ...base, tests: [], failed: busy && !ports.length ? { why: `Port ${busy} is already taken, maybe by the same app in another terminal. Stop that one, or start this one on another port.`, output: run.output() } : late ? { why: `The app did not open a port within ${Math.round(patience / 1000)} s.`, output: run.output() } : code !== undefined && !ports.length ? { why: `The app ${run.how()} before it was ready.`, output: run.output() } : undefined };
 
   let from = 1;
   if (o.add && fs.existsSync(path.join(dir, "app.json"))) {

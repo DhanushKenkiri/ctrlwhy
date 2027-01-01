@@ -8,6 +8,7 @@ import type * as H2 from "node:http2";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as path from "node:path";
+import { calmDown } from "./calm";
 import { packBody, unpackBody, type Answer, type App, type Call, type Json, type Obj, type Recording } from "./format";
 import { Finder, given, setsUp, type Asked, type Seen } from "./find";
 import { clean, Pairs, Same, type Difference } from "./same";
@@ -308,7 +309,7 @@ function listenIn(): void {
   const heard = (call: Call, who: unknown = calling()): void => { say({ t: "call", n: (who as Ctx | undefined)?.n || 0, call }); };
   watchNames({ heard, who: asking });
   watchPrisma({ heard, who: calling });
-  watchSqlite({ heard, who: calling });
+  watchSqlite({ heard, who: calling, cannot: (what) => say({ t: "cannot", what }) });
   const tapOf = (s: { socket: net.Socket }): Tap | undefined => { try { return (s.socket as Tapped)[TAP]; } catch { return undefined; } };
   const ids = new WeakMap<object, number | undefined>();
   hearHttp2({
@@ -442,10 +443,11 @@ function pretend(sock: Tapped, host: string, secure: boolean, shared?: Acting, s
 }
 
 function playAll(): void {
+  calmDown();
   markHttp2(() => flights.getStore());
   watchNames({ find: (ask, args) => look(flights.getStore(), "dns", ask, args) });
   watchPrisma({ find: (ask, args) => look(flights.getStore(), "prisma", ask, args) });
-  watchSqlite({ find: (ask, args) => look(flights.getStore(), "sqlite", ask, args) });
+  watchSqlite({ find: (ask, args) => look(flights.getStore(), "sqlite", ask, args), peek: (ask) => finderOf(flights.getStore()).peek("sqlite", ask) });
   net.Socket.prototype.connect = function (this: Tapped, ...args: unknown[]) {
     const o = optionsOf(args);
     if (o.path && !isDatabaseSocket(o.path)) return (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);

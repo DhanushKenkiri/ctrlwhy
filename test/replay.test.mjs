@@ -14,9 +14,10 @@ import { CLI, ROOT, tempDir } from "./fixture.mjs";
 const work = tempDir("replay");
 const inside = path.join(work, "inside.cjs");
 buildSync({
-  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "settings", "report", "packages", "remark", "next", "protobuf"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
+  stdin: { contents: ["same", "find", "culprit", "trouble", "direct", "format", "words", "wire/http", "demo/demo", "demo/shop", "names", "sqlite", "sqlite3", "libsql", "settings", "report", "test", "packages", "remark", "next", "protobuf", "run", "record"].map((f) => `export * from "./src/replay/${f}";`).join("\n"), resolveDir: ROOT, loader: "ts" },
   bundle: true, platform: "node", format: "cjs", outfile: inside, logLevel: "error",
 });
+fs.copyFileSync(path.join(ROOT, "dist", "hook.js"), path.join(work, "hook.js"));
 const R = createRequire(import.meta.url)(inside);
 after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
 
@@ -308,6 +309,70 @@ describe("better-sqlite3 and Node's own SQLite", () => {
     R.watchSqlite({ find: matching(calls) });
     assert.deepEqual(ask(new own.DatabaseSync(":memory:")), was);
     back();
+  });
+});
+
+describe("libSQL", () => {
+  let Real;
+  try { Real = createRequire(import.meta.url)("node:sqlite").DatabaseSync; } catch { /* this Node has none */ }
+  /** The native half of the libsql package, over Node's own SQLite. */
+  const native = (calls) => {
+    const err = (e) => Object.assign(e, { libsqlError: true, rawCode: e.errcode, code: "SQLITE_ERROR" }), t = (f) => { calls.n++; try { return f(); } catch (e) { throw err(e); } };
+    const list = (p) => (Array.isArray(p) ? p : [p]);
+    const all = {
+      databaseOpen: (file) => new Real(file), databaseInTransaction: (db) => db.isTransaction,
+      databasePrepareSync(sql) { return t(() => this.prepare(sql)); }, databaseExecSync(sql) { t(() => this.exec(sql)); },
+      statementRaw() { if (!this.columns().length) throw new Error("no rows"); }, statementIsReader() { return this.columns().length > 0; },
+      statementRun(p) { return t(() => this.run(...list(p))); }, statementGet(p) { return t(() => this.get(...list(p))); }, statementColumns() { return t(() => this.columns().map((c) => ({ name: c.name, type: c.type }))); },
+      statementRowsSync(p) { return t(() => ({ it: this.iterate(...list(p)) })); },
+      rowsNext(into) { for (let i = 0; i < into.length; i++) { const x = this.it.next(); if (x.done) return; into[i] = x.value; } },
+    };
+    for (const k of ["databasePrepare", "databaseExec", "statementRows"]) all[`${k}Async`] = async function (...a) { return all[`${k}Sync`].apply(this, a); };
+    return all;
+  };
+  const use = async (x) => {
+    const db = x.databaseOpen(":memory:"), out = [], at = async (f) => { try { out.push(await f()); } catch (e) { out.push([e.message, e.code, e.rawCode, e.libsqlError]); } };
+    const rows = (h, n = 100) => { const all = []; for (;;) { const b = Array(n); x.rowsNext.call(h, b); all.push(...b.filter(Boolean)); if (!b[n - 1]) return all; } };
+    x.databaseExecSync.call(db, "create table t(a integer primary key, b text)");
+    const ins = x.databasePrepareSync.call(db, "insert into t(b) values(?)");
+    for (let i = 0; i < 230; i++) x.statementRun.call(ins, ["row " + i]);
+    const all = x.databasePrepareSync.call(db, "select * from t where a > ? order by a"), one = x.databasePrepareSync.call(db, "select b from t where a = $a");
+    await at(() => rows(x.statementRowsSync.call(all, [0])).length); await at(() => rows(x.statementRowsSync.call(all, [228]))); await at(async () => rows(await x.statementRowsAsync.call(all, [229])));
+    await at(() => x.statementGet.call(one, { a: 7 })); await at(() => x.statementGet.call(one, { a: 7000 })); await at(() => x.statementColumns.call(all)); await at(() => [x.statementIsReader.call(all), x.statementIsReader.call(ins)]);
+    await at(() => x.statementRaw.call(ins, true) ?? "fine"); await at(() => x.databasePrepareSync.call(db, "select * from nope")); await at(() => x.databasePrepareAsync.call(db, "selec")); await at(() => x.databaseExecSync.call(db, "insert into t(a) values(1)"));
+    x.statementRun.call(x.databasePrepareSync.call(db, "BEGIN IMMEDIATE"), []); await at(() => x.databaseInTransaction(db)); await x.databaseExecAsync.call(db, "ROLLBACK"); await at(() => x.databaseInTransaction(db));
+    // Reading stops after the first hundred.
+    await at(() => { const b = Array(100); x.rowsNext.call(x.statementRowsSync.call(all, [1]), b); return b.length; });
+    await new Promise((ok) => setImmediate(() => setImmediate(ok)));
+    return out;
+  };
+
+  it("gives the same answers without a file", { skip: !Real?.prototype.prepare || !new Real(":memory:").prepare("SELECT 1").columns || new Real(":memory:").isTransaction === undefined }, async () => {
+    const calls = { n: 0 }, heard = [], x = native(calls);
+    assert.ok(R.isLibsql(x));
+    const was = await use(R.listenToLibsql(x, { heard: (c) => heard.push(c) })), before = calls.n;
+    assert.deepEqual(was[1].map((r) => ({ ...r })), [{ a: 229, b: "row 228" }, { a: 230, b: "row 229" }]);
+    assert.deepEqual(was.slice(8, 10).map((e) => e[0]), ["no such table: nope", 'near "selec": syntax error']);
+    const f = new R.Finder(JSON.parse(JSON.stringify(heard)), new R.Same());
+    const now = await use(R.pretendLibsql(undefined, (ask, w) => f.find("sqlite", ask, w), (ask) => f.peek("sqlite", ask)));
+    assert.deepEqual(JSON.parse(JSON.stringify(now.with(7, 0))), JSON.parse(JSON.stringify(was.with(7, 0))));
+    assert.match(now[7][0], /only for statements that return data/);
+    const seen = f.finish();
+    assert.deepEqual([seen.missing, seen.unknown, seen.extra, seen.changed], [[], [], [], []]);
+    assert.equal(calls.n, before);
+  });
+
+  it("says once that a statement changed, not again for its columns", () => {
+    const at = (ask, now) => ({ was: { to: "sqlite", ask }, now: { to: "sqlite", ask: now }, differs: [{ at: "ask", was: ask, now }] });
+    const s = { calls: 3, missing: [], extra: [], unknown: [{ to: "sqlite", ask: "DESCRIBE select z from t" }, { to: "sqlite", ask: "select z from t" }], changed: [at("DESCRIBE select a from t", "DESCRIBE select b from t"), at("select a from t", "select b from t"), at("DESCRIBE select c from t", "DESCRIBE select d from t")] };
+    const out = R.calls(s);
+    assert.equal(out.length, 3, out.join("\n"));
+    assert.match(out.join("\n"), /select z from t[\s\S]*"select a from t"[\s\S]*"DESCRIBE select c from t"/);
+  });
+
+  it("knows which statements give rows back", () => {
+    for (const s of ["select 1", "-- a\nselect 1", "/* b */ values (1)", "insert into t values (1) returning a", "with x as (select 1) select * from x", "PRAGMA journal_mode = WAL", "pragma table_info(t)", "pragma user_version"]) assert.ok(R.givesRows(s), s);
+    for (const s of ["insert into t values (1)", "with x as (select 1) insert into t select * from x", "pragma foreign_keys = on", "pragma main.user_version=3", "begin", "create table t(a)"]) assert.ok(!R.givesRows(s), s);
   });
 });
 
@@ -714,6 +779,72 @@ http.createServer((q, r) => { r.writeHead(q.url === "/health" ? 200 : 404, json)
     assert.doesNotMatch(r.out, /can't be replayed/, r.out);
     const t = await go("test");
     assert.match(t.out, /✓ 2 requests: 2 the same/, t.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+});
+
+describe("the computer a replay runs on", () => {
+  it("looks calm to an app that turns requests away when it is busy", () => {
+    const dir = tempDir("calm"), meter = path.join(dir, "node_modules", "toobusy-js");
+    fs.mkdirSync(meter, { recursive: true });
+    fs.writeFileSync(path.join(meter, "index.js"), `let last = Date.now(), lag = 0;
+setInterval(() => { const now = Date.now(); lag = Math.max(0, now - last - 20); last = now; }, 20).unref();
+module.exports = () => lag > 100;
+`);
+    fs.writeFileSync(path.join(dir, "app.js"), `const http = require("node:http"), { monitorEventLoopDelay, performance } = require("node:perf_hooks"), toobusy = require("toobusy-js");
+const delay = monitorEventLoopDelay({ resolution: 10 }), start = performance.eventLoopUtilization(); delay.enable();
+http.createServer((q, r) => { setTimeout(() => {
+  const busy = [toobusy(), delay.mean / 1e6 > 110, delay.max / 1e6 > 260, performance.eventLoopUtilization(start).utilization > 0.95];
+  r.writeHead(busy.includes(true) ? 503 : 200, { "content-type": "application/json" }); r.end(JSON.stringify({ busy }));
+  if (process.env.HOG) { const t = process.hrtime.bigint(); while (process.hrtime.bigint() - t < 400000000n); }
+}, 60); }).listen(0);
+`);
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `await new Promise((ok) => setTimeout(ok, 300));\nfor (const u of ["/a", "/b", "/c"]) await (await fetch("http://127.0.0.1:" + process.env.PORT + u)).text();\n`);
+    const r = run(dir, ["record", "--with", "node traffic.mjs", "node", "app.js"]);
+    assert.match(r.out, /✓ 3 requests in \.ctrlwhy\n/, r.out);
+    const at = path.join(dir, ".ctrlwhy", "requests");
+    fs.readdirSync(at).forEach((f, i) => { const x = JSON.parse(fs.readFileSync(path.join(at, f), "utf8")); assert.deepEqual(x.response.body, { busy: [false, false, false, false] }); fs.writeFileSync(path.join(at, f), JSON.stringify({ ...x, at: new Date(Date.parse(x.at) + i * 600_000).toISOString() })); });
+    const t = run(dir, ["test", "--no-find"], { HOG: "1" });
+    assert.match(t.out, /✓ 3 requests: 3 the same/, t.out);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("may stop reading halfway, and the recording is still made", async () => {
+    const dir = tempDir("pipe"), { spawn } = await import("node:child_process");
+    fs.writeFileSync(path.join(dir, "app.js"), "require('node:http').createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end('{\"ok\":true}'); }).listen(0);\n");
+    fs.writeFileSync(path.join(dir, "traffic.mjs"), `for (let i = 0; i < 12; i++) await (await fetch("http://127.0.0.1:" + process.env.PORT + "/" + i)).text();\n`);
+    const head = (...args) => new Promise((ok) => {
+      const p = spawn(process.execPath, [CLI, ...args], { cwd: dir, windowsHide: true, env: { ...process.env, NO_COLOR: "1", CTRLWHY_GITHUB: "off" } });
+      let err = "";
+      p.stdout.once("data", () => p.stdout.destroy()); p.stderr.on("data", (d) => { err += d; });
+      p.on("close", (code) => ok({ code, err }));
+    });
+    const r = await head("record", "--with", "node traffic.mjs", "node", "app.js");
+    assert.deepEqual([r.code, /EPIPE|EOF/.test(r.err)], [0, false], r.err);
+    assert.equal(fs.readdirSync(path.join(dir, ".ctrlwhy", "requests")).length, 12);
+    fs.writeFileSync(path.join(dir, "app.js"), fs.readFileSync(path.join(dir, "app.js"), "utf8").replace("true", "false"));
+    const t = await head("test", "--no-find");
+    assert.deepEqual([t.code, /EPIPE|EOF/.test(t.err)], [1, false], t.err);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("may have slept, and an app that doesn't open a port is not one that stopped by itself", async () => {
+    const dir = tempDir("quiet"), app = (f) => ({ command: [process.execPath, f], cwd: ".", node: "", tz: "", at: "2027-01-01T00:00:00.000Z", ports: [], services: {}, version: 1 });
+    fs.writeFileSync(path.join(dir, "quiet.js"), "console.log('waiting for nothing'); setInterval(() => {}, 1000);\n");
+    fs.writeFileSync(path.join(dir, "late.js"), "setTimeout(() => require('node:http').createServer((q, r) => r.end()).listen(0), 1500);\n");
+    fs.writeFileSync(path.join(dir, "gone.js"), "process.exit(3);\n");
+    fs.writeFileSync(path.join(dir, "shot.js"), "process.kill(process.pid, 'SIGKILL');\n");
+    const play = (f, patience) => R.play(dir, path.join(dir, ".ctrlwhy"), app(f), { patience });
+    const real = Date.now, jump = setTimeout(() => { Date.now = () => real() + 3_600_000; }, 700);
+    const late = await play("late.js", 10_000);
+    clearTimeout(jump); Date.now = real;
+    assert.equal(late.ok, true, late.why);
+    const [quiet, gone, shot, record] = await Promise.all([play("quiet.js", 1000), play("gone.js", 10_000), play("shot.js", 10_000), R.record({ cwd: dir, command: [process.execPath, "quiet.js"], with: "node gone.js", patience: 1000 })]);
+    assert.equal(quiet.why, "The app did not open a port within 1 s.");
+    assert.match(quiet.output, /waiting for nothing/);
+    assert.equal(gone.why, "The app stopped by itself with exit code 3 before it was ready.");
+    if (process.platform !== "win32") assert.match(shot.why, /^The app was stopped from outside \(SIGKILL, .*memory.*\) before it was ready\.$/);
+    assert.equal(record.failed.why, "The app did not open a port within 1 s.");
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 });

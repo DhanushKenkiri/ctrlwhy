@@ -60,7 +60,16 @@ export class Tail {
   stop(): void { clearInterval(this.timer); this.read(); }
 }
 
-export interface Started { child: ChildProcess; exited: Promise<number | null>; output(): string; stop(): Promise<void> }
+export interface Started { child: ChildProcess; exited: Promise<number | null>; output(): string; stop(): Promise<void>; how(): string }
+
+/** Has it been this long? A computer that slept in between was not waiting: no look counts for more than a second. */
+export function patient(ms: number): { over(): boolean; again(): void } {
+  let waited = 0, last = Date.now();
+  return {
+    over() { const now = Date.now(); waited += Math.min(Math.max(0, now - last), 1000); last = now; return waited > ms; },
+    again() { waited = 0; last = Date.now(); },
+  };
+}
 
 /** Ends a process and everything it started. `group`: it was started as the head of its own group. */
 export function stopTree(pid: number, group: boolean): void {
@@ -90,14 +99,18 @@ export function start(command: string[], cwd: string, env: Record<string, string
   const keep = (b: Buffer): void => { text = (text + b.toString("utf8")).slice(-20_000); };
   child.stdout?.on("data", keep);
   child.stderr?.on("data", keep);
-  let done = false;
+  let done = false, how = "stopped by itself";
   // Whatever ends us, the app we started must not stay behind.
   const orphan = (): void => { if (!done && child.pid) stopTree(child.pid, !loud); };
   process.once("exit", orphan);
   const exited = new Promise<number | null>((ok) => {
     const end = (code: number | null): void => { done = true; process.off("exit", orphan); ok(code); };
     child.once("error", (e) => { text += `\n${e.message}`; end(-1); });
-    child.once("exit", end);
+    child.once("exit", (code, signal) => {
+      if (code) how += ` with exit code ${code}`;
+      else if (signal) how = `was stopped from outside (${signal}${signal === "SIGKILL" ? ", which is also what the system does when memory runs out" : ""})`;
+      end(code);
+    });
   });
   const stop = async (): Promise<void> => {
     // Workers the app started can outlive it. On Linux and Mac they share its group; on Windows the hook ends them.
@@ -106,7 +119,7 @@ export function start(command: string[], cwd: string, env: Record<string, string
     stopTree(child.pid, !loud);
     await Promise.race([exited, new Promise((ok) => setTimeout(ok, 3000))]);
   };
-  return { child, exited, output: () => text, stop };
+  return { child, exited, output: () => text, stop, how: () => how };
 }
 
 export interface Played {
@@ -147,26 +160,26 @@ async function playOnce(cwd: string, dir: string, app: App, o: PlayOptions, leav
   const told = new Set<number>();
   let end: Extract<Note, { t: "end" }> | undefined;
   let listening = false, died: number | undefined, asked: Asked[] = [];
-  let latest = Date.now();
+  const patience = o.patience ?? 45_000, wait = patient(patience);
   const tail = new Tail(out, (n) => {
-    latest = Date.now();
+    wait.again();
     if (n.t === "result") { if (n.said) { n.trouble = trouble(n.said, real); delete n.said; } results.set(n.n, n); if (!leave.length || !told.has(n.n)) o.each?.(n); told.add(n.n); } else if (n.t === "end") end = n; else if (n.t === "died") { died = n.n; asked = n.unknown || []; } else if (n.t === "shut") died = n.n; else if (n.t === "listening") listening = true;
   }).start(15);
   const run = start(app.command, cwd, { CTRLWHY_HOOK: "replay", CTRLWHY_OUT: out, CTRLWHY_DIR: dir, CTRLWHY_LAST: o.last === undefined ? undefined : String(o.last), CTRLWHY_ONLY: o.only?.join(","), CTRLWHY_LEAVE: leave.join(",") || undefined, TZ: app.tz || undefined, NODE_ENV: process.env.NODE_ENV, CTRLWHY_HIDE: o.hide?.length ? JSON.stringify(o.hide) : undefined, ...fill(cwd, app), ...o.env }, false);
-  const patience = o.patience ?? 45_000;
   let code: number | null | undefined;
   void run.exited.then((c) => { code = c; });
   while (!end && died === undefined) {
     await new Promise((ok) => setTimeout(ok, 15));
     if (code !== undefined) { tail.read(); break; }
-    if (Date.now() - latest > patience) break;
+    if (wait.over()) break;
   }
+  const left = code !== undefined;       // by itself, before we stop it
   await Promise.race([run.exited, new Promise((ok) => setTimeout(ok, end ? 400 : 0))]);
   await run.stop();
   tail.stop();
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* still open for a moment on Windows */ }
   const why = end ? undefined
-    : code !== undefined ? `The app stopped by itself${code ? ` with exit code ${code}` : ""}${listening ? " while requests were being replayed" : " before it was ready"}.`
+    : left ? `The app ${run.how()}${listening ? " while requests were being replayed" : " before it was ready"}.`
       : listening ? "The app stopped answering." : `The app did not open a port within ${Math.round(patience / 1000)} s.`;
   return { results, ok: Boolean(end), why, output: run.output(), ms: Date.now() - began, died: end ? undefined : died, asked };
 }
